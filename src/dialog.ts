@@ -10,6 +10,7 @@ import {
 import { ROLE_DEFINITIONS } from "./config.ts";
 import type {
 	GoDecision,
+	PendingDecisionDialog,
 	PendingDialog,
 	PendingGoDialog,
 	PendingQuestionDialog,
@@ -18,8 +19,9 @@ import type {
 
 export type DialogOutcome =
 	| { kind: "question"; answered: true; answer: string }
+	| { kind: "decision"; answered: true; answer: string }
 	| { kind: "go"; answered: true; choice: GoDecision }
-	| { kind: "question" | "go"; answered: false };
+	| { kind: "question" | "decision" | "go"; answered: false };
 
 // Keep the choices visible when the explanation needs several pages.
 function dialogPage() {
@@ -69,14 +71,23 @@ export async function showSimultanDialog(
 	}
 
 	if (item.kind === "question") {
-		return await showQuestionDialog(ctx, item, board);
+		return await showChoiceDialog(ctx, item, board);
+	}
+	if (item.kind === "decision") {
+		return await showChoiceDialog(ctx, item, board);
 	}
 	return await showGoDialog(ctx, item, board);
 }
 
-async function showQuestionDialog(
+/**
+ * Unified 3-part executive decision dialog used for both director decisions and escalated worker questions:
+ * 1) Why a decision is needed (connected plain language, shown first)
+ * 2) Options (all visible with their upside/downside so you can compare at a glance)
+ * 3) Recommendation (1 highlighted line) + interactive selector
+ */
+async function showChoiceDialog(
 	ctx: ExtensionContext,
-	item: PendingQuestionDialog,
+	item: PendingQuestionDialog | PendingDecisionDialog,
 	board: TeamBoard,
 ): Promise<DialogOutcome> {
 	const queueCount = board.pendingDialogCount();
@@ -95,7 +106,7 @@ async function showQuestionDialog(
 		editor.onSubmit = (value) => {
 			const trimmed = value.trim();
 			if (trimmed) {
-				done({ kind: "question", answered: true, answer: trimmed });
+				done({ kind: item.kind, answered: true, answer: trimmed });
 				return;
 			}
 			if (hasOptions) {
@@ -118,7 +129,7 @@ async function showQuestionDialog(
 						editor.setText("");
 						refresh();
 					} else {
-						done({ kind: "question", answered: false });
+						done({ kind: item.kind, answered: false });
 					}
 					return;
 				}
@@ -128,7 +139,7 @@ async function showQuestionDialog(
 			}
 
 			if (matchesKey(data, Key.escape)) {
-				done({ kind: "question", answered: false });
+				done({ kind: item.kind, answered: false });
 				return;
 			}
 			if (matchesKey(data, Key.up)) {
@@ -147,7 +158,7 @@ async function showQuestionDialog(
 					editMode = true;
 					refresh();
 				} else if (chosen) {
-					done({ kind: "question", answered: true, answer: chosen.label });
+					done({ kind: item.kind, answered: true, answer: chosen.label });
 				}
 			}
 		}
@@ -157,16 +168,58 @@ async function showQuestionDialog(
 			const innerW = safeW - 4;
 			const lines: string[] = [];
 
-			const border = (s: string) => theme.fg("warning", s);
+			const isDecision = item.kind === "decision";
+			const borderToken = isDecision ? "accent" : "warning";
+			const border = (s: string) => theme.fg(borderToken, s);
 			lines.push(border("─".repeat(safeW)));
 
 			const queueBadge = queueCount > 1 ? theme.fg("warning", ` (1 of ${queueCount})`) : "";
-			lines.push(theme.fg("warning", `  #${item.workerId} · ${item.workerTitle}${queueBadge}`));
-			lines.push(...wrapTextWithAnsi(theme.fg("text", item.question.trim()), innerW));
-			const selected = choices[selectedIdx];
-			if (selected.label.length > innerW - 6) lines.push(...wrapTextWithAnsi(selected.label, innerW));
-			if (selected.description) lines.push(...wrapTextWithAnsi(theme.fg("muted", selected.description), innerW));
-			if (item.context?.trim()) lines.push(...wrapTextWithAnsi(theme.fg("muted", item.context.trim()), innerW));
+			const header = isDecision
+				? `  ◆ ${item.title}${queueBadge}`
+				: `  #${item.workerId} · ${item.workerTitle}${queueBadge}`;
+			lines.push(...wrapTextWithAnsi(theme.fg(borderToken, header), safeW));
+			lines.push("");
+
+			// 1. Why a decision is needed (always shown first, before choices)
+			const whyText = item.why?.trim()
+				|| (item.kind === "question"
+					? [item.context?.trim(), item.question.trim()].filter(Boolean).join("\n\n")
+					: "");
+			if (whyText) {
+				for (const para of whyText.split("\n")) {
+					if (!para.trim()) {
+						lines.push("");
+					} else {
+						for (const w of wrapTextWithAnsi(theme.fg("text", para.trim()), innerW)) {
+							lines.push(`  ${w}`);
+						}
+					}
+				}
+				lines.push("");
+			}
+
+			// 2. Options with upside/downside visible simultaneously for comparison
+			if (hasOptions && item.options.some((o) => o.description?.trim())) {
+				for (let i = 0; i < item.options.length; i++) {
+					const opt = item.options[i];
+					const desc = opt.description?.trim();
+					const optText = desc
+						? `${theme.fg("text", `${i + 1}. ${opt.label}`)} ${theme.fg("muted", `— ${desc}`)}`
+						: theme.fg("text", `${i + 1}. ${opt.label}`);
+					for (const w of wrapTextWithAnsi(optText, innerW)) {
+						lines.push(`  ${w}`);
+					}
+				}
+				lines.push("");
+			}
+
+			// 3. Recommendation (1 highlighted line)
+			if (item.recommendation?.trim()) {
+				for (const w of wrapTextWithAnsi(theme.fg("warning", item.recommendation.trim()), innerW)) {
+					lines.push(`  ${w}`);
+				}
+				lines.push("");
+			}
 
 			const actions = lines.length;
 			if (!editMode) {
@@ -176,7 +229,8 @@ async function showQuestionDialog(
 					lines.push(i === selectedIdx ? theme.fg("accent", `  ❯ ${line}`) : `    ${line}`);
 				}
 			} else {
-				lines.push(`  ${theme.fg("accent", `Your reply to #${item.workerId}:`)}`);
+				const promptTitle = isDecision ? "Your decision:" : `Your reply to #${item.workerId}:`;
+				lines.push(`  ${theme.fg("accent", promptTitle)}`);
 				for (const edLine of editor.render(innerW)) {
 					lines.push(`  ${edLine}`);
 				}
@@ -185,9 +239,9 @@ async function showQuestionDialog(
 			lines.push("");
 			const hint = editMode
 				? hasOptions
-					? "Enter: send reply  ·  Esc: back to options"
-					: "Enter: send reply  ·  Esc: defer (Ctrl+Q later)"
-				: "↑↓: select  ·  Enter: send reply  ·  Esc: defer (Ctrl+Q later)";
+					? "Enter: confirm  ·  Esc: back to options"
+					: "Enter: confirm  ·  Esc: defer (Ctrl+Q later)"
+				: "↑↓: select  ·  Enter: confirm  ·  Esc: defer (Ctrl+Q later)";
 			lines.push(`  ${theme.fg("dim", hint)}`);
 			lines.push(border("─".repeat(safeW)));
 
@@ -298,20 +352,21 @@ async function showGoDialog(
 			lines.push(...wrapTextWithAnsi(`  ${header}`, safeW));
 			lines.push("");
 
-			if (item.proposedSteps.length > 0) {
-				lines.push(`  ${theme.fg("muted", "Proposed execution:")}`);
-				for (const step of item.proposedSteps) {
-					const icon = ROLE_DEFINITIONS[step.role]?.icon ?? "🛠";
-					for (const w of wrapTextWithAnsi(theme.fg("text", `• ${icon} ${step.role}: ${step.title}`), innerW - 2)) {
+			// Show evidence/findings BEFORE the proposed plan so the director sees why before what.
+			if (item.findings.length > 0) {
+				lines.push(`  ${theme.fg("muted", "Findings:")}`);
+				for (const f of item.findings.slice(0, 5)) {
+					for (const w of wrapTextWithAnsi(theme.fg("text", `• ${f}`), innerW - 2)) {
 						lines.push(`    ${w}`);
 					}
 				}
 				lines.push("");
 			}
-			if (item.findings.length > 0) {
-				lines.push(`  ${theme.fg("muted", "Exploration findings:")}`);
-				for (const f of item.findings.slice(0, 5)) {
-					for (const w of wrapTextWithAnsi(theme.fg("text", `• ${f}`), innerW - 2)) {
+			if (item.proposedSteps.length > 0) {
+				lines.push(`  ${theme.fg("muted", "Proposed plan:")}`);
+				for (const step of item.proposedSteps) {
+					const icon = ROLE_DEFINITIONS[step.role]?.icon ?? "🛠";
+					for (const w of wrapTextWithAnsi(theme.fg("text", `• ${icon} ${step.role}: ${step.title}`), innerW - 2)) {
 						lines.push(`    ${w}`);
 					}
 				}

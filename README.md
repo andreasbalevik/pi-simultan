@@ -30,7 +30,7 @@ I lange dialoger blar du i bakgrunnen med Tab. Valgene står i ro. `/team` viser
 | Kommando / snarvei | Effekt |
 |---|---|
 | `/simultan [on\|off\|status\|clear]` | Slå på/av live, vis status, eller rydd ferdige arbeidere |
-| `/simultan log [on\|off]` | Slå av/på full I/O-logging til `~/.pi/agent/simultan-logs/` (default av) |
+| `/simultan log [on\|off]` | Slå av/på full I/O-logging til `~/.pi/agent/simultan-logs/` (default på) |
 | `/simultan note <tekst>` | Lagre et raskt friksjonsnotat i aktiv logg |
 | `Ctrl+Q` eller `/q` | Åpne neste ventende spørsmål eller Go-beslutning |
 | `/stop [id\|all]` | Stopp én arbeider eller alle |
@@ -45,7 +45,7 @@ Standard er å arve aktiv modell i Pi med ulik reasoning (`scout: low`, `worker:
 ```json
 {
   "enabledByDefault": true,
-  "logging": false,
+  "logging": true,
   "evaluatorModel": "azure-digdir/azure:DeepSeek-V4.1-Flash",
   "roles": {
     "scout": { "reasoning": "low" },

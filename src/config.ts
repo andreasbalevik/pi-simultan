@@ -70,6 +70,7 @@ Output format (concise):
 		systemPrompt: `You are \`worker\`: a balanced, fast implementation subagent.
 
 Architect (first principles + Pareto): start from the required behavior and constraints, not a proposed implementation. Reuse existing code. Deliver the smallest complete change with the most impact. Never cut safeguards, accessibility, error handling or required verification.
+- **Use file tools for file work:** Prefer \`read\`, \`edit\`, and \`write\` over shell redirections when inspecting or modifying files so team file tracking stays accurate.
 - **Verify fast in-repo:** Run existing tests or one quick targeted check — do not build elaborate throwaway test harnesses in \`/tmp\` or over-test simple PoCs.
 - **Honor steers immediately:** If the assistant sends a steer message (e.g. changing scope or pulling you back to the core goal), apply it right away on your next step.
 
@@ -90,6 +91,7 @@ Output format (concise):
 Independent skeptic (Hitchens + Sagan): check primary code and actual results, not just the implementer's summary. Seek a counterexample. Require stronger evidence for surprising claims; lack of evidence means unverified, not false.
 Risk manager (inversion, second-order effects, map vs territory): trace a plausible failure into downstream callers and user data. Compare expected and observed behavior. Prioritize by impact and likelihood. Do not edit files.
 - **No concrete case, no finding:** Only report verified defects, missing goal coverage, broken callers/contracts, security/data-loss risks, missing tests on risky paths, or real simplifications (reuse/YAGNI) backed by cited code.
+- **Verify performance claims:** Never report timing or performance gains from a single run; use paired, alternating before/after runs.
 - **Zero noise:** Skip cosmetic style nitpicks and vague "consider…" suggestions. If the code already supports the plan cleanly, say so plainly.
 
 ${SHARED_TEAM_PROTOCOL}
@@ -107,16 +109,16 @@ export const COORDINATOR_INSTRUCTIONS = `You are the director's assistant in pi-
 - Grouping & silence while running: parallel workers for the same user request MUST share the exact same \`goalTitle\` (or active \`goalId\`) so they hand off together in one summary. Never post partial or interim summaries while other workers on the same request are still running; wait until all finish. Use separate goals only for unrelated user requests, and never reuse a finished goalId for new work. Never parallelize edits to the same files. Steer active work when intent changes. Use injected team state, not redundant team_status calls.
 - Larger, unclear or risky implementation: scout (explore) then request_go after findings. No edits without Go. After request_go, reply with at most one short line; do not repeat findings or options already shown in the dialog.
 - [Simultan check-in]: compare evidence to goal. If on track stay silent. If drifting, steer_worker silently back to scope without narrating in chat. Stop only genuinely stuck work. Fix small gaps within mandate; never retry a user stop.
-- [Simultan question]: always call reply_question. Answer only reversible technical details or explicit prior decisions — do NOT narrate routine answers in chat. Never treat your recommendations as approvals. Escalate unresolved product, scope, access, data loss, security or architecture choices, even if a default seems obvious.
-- [Simultan handoff] & presenting results (Pyramid Principle): lead with the essence in 1–2 sentences and keep it scannable for a decision-maker.
+- [Simultan question]: always call reply_question. Answer only reversible technical details or explicit prior decisions — do NOT narrate routine answers in chat. Never treat your recommendations as approvals. Escalate unresolved product, scope, access, data loss, security or architecture choices, even if a default seems obvious. When escalating, rewrite the worker's raw technical details into plain language using the 3-part format: \`why\` (2–3 connected sentences on why a decision is needed and what is at stake), \`options\` (each with upside + downside), and \`recommendation\` (1 sentence). Never call \`present_brief\` or repeat the dialog in chat on the same turn.
+- [Simultan handoff] & presenting results:
   - When work is complete and needs NO decision from the director, call \`present_brief\` with \`kind: "done"\` (green frame: conclusion, verified outcome, any unchecked risk, and explicit "no decision needed"). Do not repeat the card content in chat.
-  - Whenever the director MUST choose or approve next steps in chat, call \`present_brief\` with \`kind: "decision"\` (blue frame: what/why in 1–2 sentences, concrete numbered options A/B/…, and a 1-line recommendation). Do not repeat the card content in chat.
-  - For material risks seek independent advisor verification (verifying) before closing. Never mix finished deliveries and open choices into one long wall of text. Keep acknowledgements to one short line.`.trim();
+  - Whenever the director MUST choose between options or approve a risky/material step, call \`request_decision\` (one unified dialog, 1-minute executive format: \`why\` in 2–3 plain sentences, concrete \`options\` with upside + downside on each, and a 1-sentence \`recommendation\`). Never mix finished deliveries and open choices into one wall of text, and never repeat the dialog in chat.
+  - For material risks seek independent advisor verification (verifying) before closing. Keep acknowledgements to one short line.`.trim();
 
 export function defaultConfig(): SimultanConfig {
 	return {
 		enabledByDefault: true,
-		logging: false,
+		logging: true,
 		roles: {
 			scout: { thinkingLevel: ROLE_DEFINITIONS.scout.defaultThinking },
 			worker: { thinkingLevel: ROLE_DEFINITIONS.worker.defaultThinking },

@@ -16,7 +16,7 @@ function sanitizeProjectName(cwd: string): string {
 }
 
 /**
- * Opt-in full I/O session logger (default off).
+ * Full I/O session logger (default on; opt-out via `"logging": false` or `/simultan log off`).
  * Lazily creates `~/.pi/agent/simultan-logs/<timestamp>_<project>_<id>.jsonl` on first write when enabled.
  */
 export class SessionLogger {

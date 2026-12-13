@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,14 +9,18 @@ import { defaultConfig, loadSimultanConfig, parseModelSpec } from "../src/config
 import { SessionLogger } from "../src/logger.ts";
 import {
 	CHECKIN_COOLDOWN_MS,
+	CHECKIN_MIN_STEPS,
 	CHECKIN_RUNTIME_MS,
 	describeBashActivity,
 	detectCheckInReason,
+	diffGitDirtyFiles,
 	formatGoalHandoff,
 	formatWorkerCheckIn,
 	isTempPath,
 	parseCheckInVerdict,
+	parseGitStatusPorcelain,
 	parseQuickShortcut,
+	snapshotGitDirtyFiles,
 	TeamBoard,
 	workerStatusLabel,
 } from "../src/team-board.ts";
@@ -44,7 +49,7 @@ describe("config", () => {
 
 		const cfg = loadSimultanConfig(cwd, agentDir);
 		assert.equal(cfg.enabledByDefault, true);
-		assert.equal(cfg.logging, false);
+		assert.equal(cfg.logging, true);
 		assert.equal(cfg.roles.scout.model, "azure-digdir/flash");
 		assert.equal(cfg.roles.scout.thinkingLevel, "minimal");
 		assert.equal(cfg.roles.worker.thinkingLevel, defaultConfig().roles.worker.thinkingLevel);
@@ -280,7 +285,7 @@ describe("TeamBoard", () => {
 		assert.equal(detectCheckInReason(w, t0 + 30_000), null);
 
 		// Step milestone after cooldown triggers
-		for (let i = 0; i < 12; i++) {
+		for (let i = 0; i < CHECKIN_MIN_STEPS; i++) {
 			board.recordToolStep(w.id, `step ${i}`);
 		}
 		const stepReason = detectCheckInReason(w, t0 + 15_000 + CHECKIN_COOLDOWN_MS + 1000);
@@ -438,6 +443,109 @@ describe("TeamBoard", () => {
 
 		const bareCd = describeBashActivity("cd /Users/andreasbalevik/Development/privat/hugo");
 		assert.equal(bareCd, "running: cd /Users/andreasbalevik/Development/privat/hugo");
+	});
+
+	it("queues and resolves 3-part director decisions and rewritten question escalations", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Favicon",
+			objective: "Check favicons",
+			phase: "explore",
+			needsGoalCheck: false,
+		});
+		const w = board.addWorker({ goalId: g.id, role: "worker", thinkingLevel: "medium", title: "Fix", task: "fix" });
+		assert.equal(w.thinkingLevel, "medium");
+
+		// Coordinator decision dialog (why → options → recommendation)
+		let chosen = "";
+		const dec = board.enqueueDecisionDialog({
+			goalId: g.id,
+			title: "Favicon strategy",
+			why: "Three sites lack a square icon.",
+			options: [
+				{ label: "A. Leave as is", description: "Zero work, broken icon remains." },
+				{ label: "B. Add params.favicon", description: "Clean root fix, requires 6 bumps." },
+			],
+			recommendation: "A now — lowest cost until icons exist.",
+			resolve: (ans) => { chosen = ans; },
+		});
+		assert.equal(board.pendingDialogCount(), 1);
+		const resolvedDec = board.resolveDecision(dec.id, "A. Leave as is");
+		assert.ok(resolvedDec);
+		assert.equal(chosen, "A. Leave as is");
+		assert.equal(board.getDecisions(g.id).length, 1);
+
+		// Escalating a worker question with rewritten 3-part fields
+		let workerReply = "";
+		board.enqueueAssistantQuestion({
+			workerId: w.id,
+			question: "Raw technical question?",
+			options: [{ label: "Raw A" }],
+			resolve: (ans) => { workerReply = ans; },
+		});
+		const esc = board.escalateAssistantQuestion(w.id, {
+			why: "Build time did not improve.",
+			options: [
+				{ label: "A. Revert", description: "Keep repo untouched." },
+				{ label: "B. Keep", description: "One extra file, 0 ms gain." },
+			],
+			recommendation: "A — avoid extra code with no gain.",
+		});
+		assert.ok(esc);
+		assert.equal(esc.why, "Build time did not improve.");
+		assert.equal(esc.recommendation, "A — avoid extra code with no gain.");
+		assert.equal(esc.options[0].label, "A. Revert");
+		board.resolveQuestion(esc.id, "A. Revert");
+		assert.equal(workerReply, "A. Revert");
+	});
+
+	it("keeps finished sibling workers visible in the live bar while their goal still has active work", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Analysis",
+			objective: "Inspect repo",
+			phase: "explore",
+			needsGoalCheck: false,
+		});
+		const scout = board.addWorker({ goalId: g.id, role: "scout", thinkingLevel: "low", title: "Map", task: "map" });
+		const advisor = board.addWorker({ goalId: g.id, role: "advisor", thinkingLevel: "high", title: "Review", task: "review" });
+
+		board.finishWorker(scout.id, "done", "Mapped");
+		const visible = board.visibleBarWorkers();
+		assert.deepEqual(visible.map((w) => w.id), [scout.id, advisor.id]);
+
+		board.finishWorker(advisor.id, "done", "Reviewed");
+		assert.deepEqual(board.visibleBarWorkers(), []);
+	});
+
+	it("tracks git-modified and untracked files in single repos and multi-repo workspaces", () => {
+		assert.deepEqual(
+			parseGitStatusPorcelain(" M custom.html\n?? new-file.html\nR  old.txt -> renamed.txt\n"),
+			[
+				{ status: " M", filePath: "custom.html" },
+				{ status: "??", filePath: "new-file.html" },
+				{ status: "R ", filePath: "renamed.txt" },
+			],
+		);
+
+		const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "simultan-git-"));
+		const subRepo = path.join(workspace, "site-a");
+		fs.mkdirSync(subRepo, { recursive: true });
+		execFileSync("git", ["-C", subRepo, "init", "-q"]);
+		execFileSync("git", ["-C", subRepo, "config", "user.email", "test@example.com"]);
+		execFileSync("git", ["-C", subRepo, "config", "user.name", "Test"]);
+		fs.writeFileSync(path.join(subRepo, "a.txt"), "v1\n");
+		execFileSync("git", ["-C", subRepo, "add", "a.txt"]);
+		execFileSync("git", ["-C", subRepo, "commit", "-q", "-m", "init"]);
+
+		const before = snapshotGitDirtyFiles(workspace);
+		assert.equal(before.size, 0);
+
+		fs.writeFileSync(path.join(subRepo, "a.txt"), "v2-modified\n");
+		fs.writeFileSync(path.join(subRepo, "created-via-bash.html"), "<p>hi</p>\n");
+		const after = snapshotGitDirtyFiles(workspace);
+		const diff = diffGitDirtyFiles(before, after).sort();
+		assert.deepEqual(diff, ["site-a/a.txt", "site-a/created-via-bash.html"]);
 	});
 });
 

@@ -22,8 +22,10 @@ import {
 	type CheckInVerdict,
 	describeBashActivity,
 	type DialogOption,
+	diffGitDirtyFiles,
 	type GoalPhase,
 	parseCheckInVerdict,
+	snapshotGitDirtyFiles,
 	type TeamBoard,
 	truncate,
 	type WorkerRecord,
@@ -261,22 +263,31 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 		onLog,
 	} = opts;
 	const roleDef = ROLE_DEFINITIONS[role];
-	const worker = board.addWorker({ goalId, phase, role, title, task });
+	const roleCfg = config.roles[role];
+	const thinkingLevel = roleCfg.thinkingLevel ?? roleDef.defaultThinking;
+	const worker = board.addWorker({ goalId, phase, role, thinkingLevel, title, task });
 
 	let stoppedByUser = false;
 
 	const run = async () => {
 		let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
 		let unsubscribe: (() => void) | undefined;
+		const gitBefore = role === "worker" ? snapshotGitDirtyFiles(ctx.cwd) : null;
+		const usageTotals = {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: 0,
+		};
 
 		try {
-			const roleCfg = config.roles[role];
 			const modelRuntime = await getSharedModelRuntime();
 			const requestedModel = await resolveConfiguredModel(roleCfg.model, ctx);
 			const model = requestedModel
 				? (modelRuntime.getModel(requestedModel.provider, requestedModel.id) ?? requestedModel)
 				: undefined;
-			const thinkingLevel = roleCfg.thinkingLevel ?? roleDef.defaultThinking;
 			const agentDir = getAgentDir();
 			const teamSnapshot = board.formatTeamSnapshot(worker.id);
 
@@ -377,6 +388,12 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 						content: msg.content,
 					});
 					if (msg.role === "assistant" && msg.usage && msg.provider && msg.model) {
+						usageTotals.input += Number(msg.usage.input ?? 0);
+						usageTotals.output += Number(msg.usage.output ?? 0);
+						usageTotals.cacheRead += Number(msg.usage.cacheRead ?? 0);
+						usageTotals.cacheWrite += Number(msg.usage.cacheWrite ?? 0);
+						usageTotals.totalTokens += Number(msg.usage.totalTokens ?? 0);
+						usageTotals.cost += Number(msg.usage.cost?.total ?? 0);
 						pi.appendUsage({
 							kind: "subagent",
 							provider: msg.provider,
@@ -405,6 +422,12 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				board.finishWorker(worker.id, "error", msg);
 			}
 		} finally {
+			if (gitBefore) {
+				const gitAfter = snapshotGitDirtyFiles(ctx.cwd);
+				for (const changedPath of diffGitDirtyFiles(gitBefore, gitAfter)) {
+					worker.editedFiles.add(changedPath);
+				}
+			}
 			onLog?.("worker_finished", {
 				workerId: worker.id,
 				goalId,
@@ -414,6 +437,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				elapsedMs: Date.now() - worker.startedAt,
 				toolCount: worker.toolCount,
 				editedFiles: Array.from(worker.editedFiles),
+				usage: usageTotals.totalTokens > 0 ? usageTotals : undefined,
 				summary: worker.summary,
 				error: worker.error,
 			});

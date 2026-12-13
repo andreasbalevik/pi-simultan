@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { RoleName } from "./config.ts";
@@ -25,9 +27,30 @@ export interface PendingQuestionDialog {
 	workerTitle: string;
 	question: string;
 	context?: string;
+	why?: string;
+	recommendation?: string;
 	options: DialogOption[];
 	createdAt: number;
 	resolve: (answer: string) => void;
+}
+
+export interface PendingDecisionDialog {
+	kind: "decision";
+	id: string;
+	goalId: number;
+	title: string;
+	why: string;
+	options: DialogOption[];
+	recommendation: string;
+	createdAt: number;
+	resolve: (answer: string) => void;
+}
+
+export interface EscalateQuestionPayload {
+	note?: string;
+	why?: string;
+	recommendation?: string;
+	options?: DialogOption[];
 }
 
 export interface PendingGoDialog {
@@ -48,7 +71,7 @@ export type GoDecision =
 	| { action: "adjust"; instruction: string }
 	| { action: "cancel" };
 
-export type PendingDialog = PendingQuestionDialog | PendingGoDialog;
+export type PendingDialog = PendingQuestionDialog | PendingDecisionDialog | PendingGoDialog;
 
 export interface TeamDecision {
 	author: "assistant" | "director";
@@ -76,6 +99,7 @@ export interface WorkerRecord {
 	goalId: number;
 	phase: GoalPhase;
 	role: RoleName;
+	thinkingLevel?: string;
 	title: string;
 	task: string;
 	status: WorkerStatus;
@@ -187,13 +211,21 @@ export class TeamBoard {
 		this.emit();
 	}
 
-	addWorker(input: { goalId: number; phase?: GoalPhase; role: RoleName; title: string; task: string }): WorkerRecord {
+	addWorker(input: {
+		goalId: number;
+		phase?: GoalPhase;
+		role: RoleName;
+		thinkingLevel?: string;
+		title: string;
+		task: string;
+	}): WorkerRecord {
 		const goal = this.goals.get(input.goalId);
 		const worker: WorkerRecord = {
 			id: this.nextWorkerId++,
 			goalId: input.goalId,
 			phase: input.phase ?? goal?.phase ?? "executing",
 			role: input.role,
+			thinkingLevel: input.thinkingLevel,
 			title: input.title.trim() || truncate(input.task, 44),
 			task: input.task,
 			status: "running",
@@ -230,6 +262,19 @@ export class TeamBoard {
 
 	activeWorkersForGoal(goalId: number): WorkerRecord[] {
 		return this.activeWorkers().filter((w) => w.goalId === goalId);
+	}
+
+	/**
+	 * Workers to display in the live bar: all active workers plus any already-finished sibling
+	 * workers belonging to a goal that still has active work running (so early completions stay visible).
+	 */
+	visibleBarWorkers(): WorkerRecord[] {
+		const active = this.activeWorkers();
+		if (active.length === 0) return [];
+		const activeGoalIds = new Set(active.map((w) => w.goalId));
+		return this.listWorkers().filter(
+			(w) => w.status === "running" || w.status === "waiting" || (!w.handedOff && activeGoalIds.has(w.goalId)),
+		);
 	}
 
 	updateActivity(workerId: number, activity: string): void {
@@ -405,20 +450,63 @@ export class TeamBoard {
 		return { item, decision };
 	}
 
-	escalateAssistantQuestion(workerId: number, note?: string): PendingQuestionDialog | null {
+	escalateAssistantQuestion(
+		workerId: number,
+		noteOrPayload?: string | EscalateQuestionPayload,
+	): PendingQuestionDialog | null {
 		const item = this.assistantQuestions.get(workerId);
 		if (!item) return null;
 		this.assistantQuestions.delete(workerId);
 
-		if (note?.trim()) {
-			const prefix = `Assistant note: ${note.trim()}`;
+		const payload: EscalateQuestionPayload =
+			typeof noteOrPayload === "string" ? { note: noteOrPayload } : (noteOrPayload ?? {});
+
+		if (payload.why?.trim()) {
+			item.why = payload.why.trim();
+		}
+		if (payload.recommendation?.trim()) {
+			item.recommendation = payload.recommendation.trim();
+		}
+		if (payload.options && payload.options.length > 0) {
+			item.options = payload.options;
+		}
+		if (payload.note?.trim()) {
+			const prefix = `Assistant note: ${payload.note.trim()}`;
 			item.context = item.context?.trim() ? `${prefix}\n\n${item.context.trim()}` : prefix;
+			if (!item.recommendation) {
+				item.recommendation = payload.note.trim();
+			}
 		}
 
 		const w = this.workers.get(workerId);
 		if (w && w.status === "waiting") {
 			w.activity = `waiting: ${truncate(item.question, 38)}`;
 		}
+
+		this.dialogQueue.push(item);
+		this.emit();
+		return item;
+	}
+
+	enqueueDecisionDialog(input: {
+		goalId?: number;
+		title: string;
+		why: string;
+		options: DialogOption[];
+		recommendation: string;
+		resolve: (answer: string) => void;
+	}): PendingDecisionDialog {
+		const item: PendingDecisionDialog = {
+			kind: "decision",
+			id: `dec-${input.goalId ?? 0}-${Date.now()}`,
+			goalId: input.goalId ?? 0,
+			title: input.title.trim(),
+			why: input.why.trim(),
+			options: input.options,
+			recommendation: input.recommendation.trim(),
+			createdAt: Date.now(),
+			resolve: input.resolve,
+		};
 
 		this.dialogQueue.push(item);
 		this.emit();
@@ -522,6 +610,27 @@ export class TeamBoard {
 			author: "director",
 			sourceLabel: `#${item.workerId} ${item.workerRole} (${item.workerTitle})`,
 			question: item.question,
+			answer,
+			timestamp: Date.now(),
+		};
+		this.decisions.push(decision);
+		this.emit();
+
+		item.resolve(answer);
+		return { item, decision };
+	}
+
+	resolveDecision(dialogId: string, answer: string): { item: PendingDecisionDialog; decision: TeamDecision } | null {
+		const idx = this.dialogQueue.findIndex((d) => d.id === dialogId && d.kind === "decision");
+		if (idx < 0) return null;
+		const [item] = this.dialogQueue.splice(idx, 1) as [PendingDecisionDialog];
+
+		const decision: TeamDecision = {
+			id: this.nextDecisionId++,
+			goalId: item.goalId,
+			author: "director",
+			sourceLabel: item.goalId > 0 ? `Goal ${item.goalId} (${item.title})` : item.title,
+			question: item.title,
 			answer,
 			timestamp: Date.now(),
 		};
@@ -760,7 +869,7 @@ export function describeBashActivity(command: string): string {
 }
 
 export const CHECKIN_COOLDOWN_MS = 90_000;
-export const CHECKIN_MIN_STEPS = 12;
+export const CHECKIN_MIN_STEPS = 18;
 export const CHECKIN_STEP_INTERVAL = 10;
 export const CHECKIN_RUNTIME_MS = 180_000;
 export const CHECKIN_MAX_PER_WORKER = 3;
@@ -886,4 +995,83 @@ export function formatElapsed(startedAt: number, finishedAt?: number): string {
 	const mins = Math.floor(secs / 60);
 	const rem = secs % 60;
 	return `${mins}m${rem}s`;
+}
+
+/** Parses `git status --porcelain` lines into `[statusCode, relativePath]` pairs. */
+export function parseGitStatusPorcelain(output: string): Array<{ status: string; filePath: string }> {
+	const entries: Array<{ status: string; filePath: string }> = [];
+	for (const rawLine of output.split(/\r?\n/)) {
+		if (rawLine.length < 4) continue;
+		const status = rawLine.slice(0, 2);
+		let filePath = rawLine.slice(3).trim();
+		const renameIdx = filePath.indexOf(" -> ");
+		if (renameIdx >= 0) filePath = filePath.slice(renameIdx + 4).trim();
+		if (filePath.startsWith('"') && filePath.endsWith('"')) {
+			filePath = filePath.slice(1, -1);
+		}
+		if (filePath) entries.push({ status, filePath });
+	}
+	return entries;
+}
+
+function snapshotSingleGitRepo(repoDir: string, prefix: string, out: Map<string, string>): void {
+	try {
+		const raw = execFileSync("git", ["-C", repoDir, "status", "--porcelain", "-uall"], {
+			encoding: "utf8",
+			timeout: 1500,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		for (const { status, filePath } of parseGitStatusPorcelain(raw)) {
+			const full = path.join(repoDir, filePath);
+			let sig = `${status}:missing`;
+			try {
+				const st = fs.statSync(full);
+				sig = `${status}:${Math.trunc(st.mtimeMs)}:${st.size}`;
+			} catch {
+				// deleted file keeps :missing signature
+			}
+			const key = prefix ? path.posix.join(prefix, filePath) : filePath;
+			out.set(key, sig);
+		}
+	} catch {
+		// Best-effort tracking only; never fail worker lifecycle
+	}
+}
+
+/**
+ * Captures dirty git paths in `cwd` (or immediate child git repos when `cwd` is a multi-repo workspace).
+ * Used before/after a `worker` run so edits made through `bash` are still recorded in `editedFiles`.
+ */
+export function snapshotGitDirtyFiles(cwd: string): Map<string, string> {
+	const result = new Map<string, string>();
+	try {
+		if (fs.existsSync(path.join(cwd, ".git"))) {
+			snapshotSingleGitRepo(cwd, "", result);
+			return result;
+		}
+		const entries = fs.readdirSync(cwd, { withFileTypes: true });
+		let checked = 0;
+		for (const entry of entries) {
+			if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+			const subDir = path.join(cwd, entry.name);
+			if (!fs.existsSync(path.join(subDir, ".git"))) continue;
+			snapshotSingleGitRepo(subDir, entry.name, result);
+			checked += 1;
+			if (checked >= 20) break;
+		}
+	} catch {
+		// Ignore unreadable directories
+	}
+	return result;
+}
+
+/** Returns paths that appeared or changed between two `snapshotGitDirtyFiles` snapshots. */
+export function diffGitDirtyFiles(before: Map<string, string>, after: Map<string, string>): string[] {
+	const changed: string[] = [];
+	for (const [filePath, sig] of after) {
+		if (before.get(filePath) !== sig) {
+			changed.push(filePath);
+		}
+	}
+	return changed;
 }

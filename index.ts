@@ -53,6 +53,7 @@ const SIMULTAN_TOOLS = [
 	"steer_worker",
 	"stop_worker",
 	"request_go",
+	"request_decision",
 	"reply_question",
 	"present_brief",
 	"team_status",
@@ -179,10 +180,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const c = ctx ?? lastCtx;
 		if (!c?.hasUI || !c.ui.setWidget) return;
 
+		const visible = board.visibleBarWorkers();
 		const active = board.activeWorkers();
 		const waitingCount = board.pendingDialogCount();
 
-		if (active.length === 0 && waitingCount === 0) {
+		if (visible.length === 0 && waitingCount === 0) {
 			c.ui.setWidget(WIDGET_KEY, undefined);
 			return;
 		}
@@ -203,12 +205,27 @@ export default function simultanExtension(pi: ExtensionAPI) {
 						.join(" · ");
 					lines.push(truncateToWidth(headerParts, safeW));
 
-					for (const w of active) {
+					for (const w of visible) {
 						const roleDef = ROLE_DEFINITIONS[w.role];
-						const elapsed = formatElapsed(w.startedAt);
-						const badge = w.status === "waiting" ? theme.fg("warning", "⏳") : theme.fg("accent", "●");
-						const statusColor = w.status === "waiting" ? "warning" : "muted";
-						const statusText = workerStatusLabel(w, board);
+						const elapsed = formatElapsed(w.startedAt, w.finishedAt);
+						const badge = w.status === "waiting"
+							? theme.fg("warning", "⏳")
+							: w.status === "done"
+								? theme.fg("success", "✓")
+								: w.status === "error"
+									? theme.fg("error", "✗")
+									: w.status === "stopped"
+										? theme.fg("dim", "■")
+										: theme.fg("accent", "●");
+						const statusColor = w.status === "waiting"
+							? "warning"
+							: w.status === "done"
+								? "success"
+								: w.status === "error"
+									? "error"
+									: "muted";
+						const baseStatus = workerStatusLabel(w, board);
+						const statusText = w.thinkingLevel ? `${baseStatus} (${w.thinkingLevel})` : baseStatus;
 						const progress = w.editedFiles.size > 0
 							? ` · ${w.editedFiles.size} ${w.editedFiles.size === 1 ? "file" : "files"}`
 							: w.toolCount > 0
@@ -393,9 +410,13 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					kind: next.kind,
 					goalId: next.goalId,
 					workerId: next.kind === "question" ? next.workerId : undefined,
-					title: next.kind === "question" ? next.workerTitle : next.goalTitle,
+					title: next.kind === "question"
+						? next.workerTitle
+						: next.kind === "decision"
+							? next.title
+							: next.goalTitle,
 					question: next.kind === "question" ? next.question : undefined,
-					summary: next.kind === "go" ? next.summary : undefined,
+					why: next.kind === "decision" ? next.why : next.kind === "question" ? next.why : undefined,
 				});
 				const outcome = await showSimultanDialog(c, next, board);
 				logger.log("dialog_outcome", {
@@ -403,7 +424,9 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					kind: next.kind,
 					goalId: next.goalId,
 					answered: outcome.answered,
-					answer: outcome.answered && outcome.kind === "question" ? outcome.answer : undefined,
+					answer: outcome.answered && (outcome.kind === "question" || outcome.kind === "decision")
+						? outcome.answer
+						: undefined,
 					choice: outcome.answered && outcome.kind === "go" ? outcome.choice : undefined,
 				});
 				if (!outcome.answered) {
@@ -436,6 +459,16 @@ export default function simultanExtension(pi: ExtensionAPI) {
 								}
 							}
 						}
+					}
+				} else if (outcome.kind === "decision" && next.kind === "decision") {
+					const resolved = board.resolveDecision(next.id, outcome.answer);
+					if (resolved) {
+						appendCard({
+							kind: "decision",
+							goalId: next.goalId,
+							title: next.title,
+							body: `Decision: ${outcome.answer}`,
+						});
 					}
 				} else if (outcome.kind === "go" && next.kind === "go") {
 					const resolved = board.resolveGo(next.id, outcome.choice);
@@ -798,10 +831,78 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		name: "request_decision",
+		label: "Request Decision",
+		description:
+			"Present a unified 3-part executive decision dialog (why → options with upside/downside → recommendation) to the director. Non-blocking: queues the dialog and feeds the director's choice back to you.",
+		defaultActive: false,
+		parameters: Type.Object({
+			title: Type.String({ description: "Short, clear headline for the decision in the user's language" }),
+			why: Type.String({
+				description: "2–3 connected plain-language sentences on why a decision is needed now and what is at stake (including key caveats)",
+			}),
+			options: Type.Array(
+				Type.Object({
+					label: Type.String({ description: "Short option label (e.g. 'A. Keep change')" }),
+					description: Type.String({ description: "Concrete upside + downside/risk in plain language" }),
+				}),
+				{ minItems: 2, description: "2–4 genuinely different choices (include 'do nothing' when relevant)" },
+			),
+			recommendation: Type.String({
+				description: "1 concise sentence stating which option you recommend and the decisive reason",
+			}),
+			goalId: Type.Optional(Type.Number({ description: "Optional related Goal ID" })),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			lastCtx = ctx;
+			const goalId = params.goalId ?? 0;
+			board.enqueueDecisionDialog({
+				goalId,
+				title: params.title,
+				why: params.why,
+				options: params.options,
+				recommendation: params.recommendation,
+				resolve: (answer) => {
+					if (!enabled) return;
+					const msg = [
+						`[Simultan decision] ${params.title}${goalId > 0 ? ` (Goal ${goalId})` : ""}`,
+						`Director chose: ${answer}`,
+					].join("\n");
+					pi.sendMessage(
+						{
+							customType: "simultan-decision",
+							content: msg,
+							display: false,
+						},
+						{ triggerTurn: true, deliverAs: "followUp" },
+					);
+				},
+			});
+
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Decision dialog queued ("${params.title}"). It will open when your turn ends (or via Ctrl+Q). Do not call present_brief or repeat the explanation/options in chat.`,
+					},
+				],
+				details: { title: params.title, optionCount: params.options.length },
+			};
+		},
+		renderCall() {
+			return new Text("", 0, 0);
+		},
+		renderResult(result, _options, theme) {
+			const d = result.details as { title?: string } | undefined;
+			return new Text(theme.fg("border", `◆ ${d?.title ?? "Decision needed"} · Ctrl+Q`), 0, 0);
+		},
+	});
+
+	pi.registerTool({
 		name: "reply_question",
 		label: "Reply Question",
 		description:
-			"Handle a pending question from a worker: either answer routine/already-decided questions directly as assistant, or escalate real product/architecture decisions to the director's dialog.",
+			"Handle a pending question from a worker: either answer routine/already-decided questions directly as assistant, or escalate real product/architecture decisions to the director's dialog using the 3-part format (why, options, recommendation).",
 		defaultActive: false,
 		parameters: Type.Object({
 			workerId: Type.Number({ description: "Numeric ID of the waiting worker" }),
@@ -812,8 +913,25 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			answer: Type.Optional(
 				Type.String({ description: "Direct answer to send back to the worker (required when action is 'answer')" }),
 			),
+			why: Type.Optional(
+				Type.String({
+					description: "When escalating: 2–3 plain-language sentences rewriting why a decision is needed and what is at stake",
+				}),
+			),
+			options: Type.Optional(
+				Type.Array(
+					Type.Object({
+						label: Type.String({ description: "Short option label" }),
+						description: Type.Optional(Type.String({ description: "Concrete upside + downside" })),
+					}),
+					{ description: "When escalating: optional rewritten options with clear tradeoffs" },
+				),
+			),
+			recommendation: Type.Optional(
+				Type.String({ description: "When escalating: 1 concise sentence stating what you recommend and why" }),
+			),
 			note: Type.Optional(
-				Type.String({ description: "Optional short assistant recommendation/context when escalating" }),
+				Type.String({ description: "Legacy short assistant note when escalating (prefer why + recommendation)" }),
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -854,10 +972,17 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				};
 			}
 
-			const escalated = board.escalateAssistantQuestion(params.workerId, params.note);
+			const escalated = board.escalateAssistantQuestion(params.workerId, {
+				why: params.why,
+				options: params.options,
+				recommendation: params.recommendation,
+				note: params.note,
+			});
 			logger.log("question_handled", {
 				workerId: params.workerId,
 				action: "escalate",
+				why: params.why,
+				recommendation: params.recommendation,
 				note: params.note,
 				escalated,
 			});
@@ -867,7 +992,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					{
 						type: "text",
 						text: escalated
-							? `Escalated #${params.workerId}'s question to the director's dialog (opens when your turn ends or via Ctrl+Q).`
+							? `Escalated #${params.workerId}'s question to the director's dialog (opens when your turn ends or via Ctrl+Q). Do not call present_brief or repeat the question/options in chat.`
 							: `Could not escalate worker #${params.workerId}.`,
 					},
 				],
@@ -894,7 +1019,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		name: "present_brief",
 		label: "Present Brief",
 		description:
-			"Present a framed pyramid-principle card in chat: use kind='done' (green frame) for a completed delivery with no open choices, or kind='decision' (blue frame) whenever the director must decide between options.",
+			"Present a framed delivery card in chat (kind='done', green frame) when work is complete and no decision is needed. For open choices, use request_decision instead.",
 		defaultActive: false,
 		parameters: Type.Object({
 			kind: Type.String({
