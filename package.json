@@ -1,0 +1,22 @@
+{
+  "name": "pi-simultan",
+  "version": "0.1.0",
+  "description": "Parallel subagent orchestration for Pi: scout, worker, advisor with shared team context and direct question dialogs.",
+  "type": "module",
+  "private": true,
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

@@ -1,0 +1,357 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { describe, it } from "node:test";
+
+import { defaultConfig, loadSimultanConfig, parseModelSpec } from "../src/config.ts";
+import {
+	CHECKIN_COOLDOWN_MS,
+	CHECKIN_RUNTIME_MS,
+	detectCheckInReason,
+	formatGoalHandoff,
+	formatWorkerCheckIn,
+	isTempPath,
+	parseCheckInVerdict,
+	parseQuickShortcut,
+	TeamBoard,
+} from "../src/team-board.ts";
+
+describe("config", () => {
+	it("uses expected defaults and merges global + project overrides", () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "simultan-cfg-"));
+		const agentDir = path.join(tmp, "agent");
+		const cwd = path.join(tmp, "proj");
+		fs.mkdirSync(agentDir, { recursive: true });
+		fs.mkdirSync(path.join(cwd, ".pi"), { recursive: true });
+
+		fs.writeFileSync(
+			path.join(agentDir, "simultan.json"),
+			JSON.stringify({
+				enabledByDefault: true,
+				roles: { scout: { model: "azure-digdir/flash", reasoning: "minimal" } },
+			}),
+		);
+		fs.writeFileSync(
+			path.join(cwd, ".pi", "simultan.json"),
+			JSON.stringify({
+				roles: { advisor: { thinkingLevel: "xhigh" } },
+			}),
+		);
+
+		const cfg = loadSimultanConfig(cwd, agentDir);
+		assert.equal(cfg.enabledByDefault, true);
+		assert.equal(cfg.roles.scout.model, "azure-digdir/flash");
+		assert.equal(cfg.roles.scout.thinkingLevel, "minimal");
+		assert.equal(cfg.roles.worker.thinkingLevel, defaultConfig().roles.worker.thinkingLevel);
+		assert.equal(cfg.roles.advisor.thinkingLevel, "xhigh");
+	});
+
+	it("parses provider/id and bare id model specs", () => {
+		assert.deepEqual(parseModelSpec("azure-digdir/azure:gpt-6.1-terra"), {
+			provider: "azure-digdir",
+			id: "azure:gpt-6.1-terra",
+		});
+		assert.deepEqual(parseModelSpec("gpt-5"), { id: "gpt-5" });
+	});
+});
+
+describe("TeamBoard", () => {
+	it("detects file overlap once per worker pair + file when editing", () => {
+		const board = new TeamBoard();
+		const goal = board.ensureGoal({
+			title: "Auth",
+			objective: "Fix refresh",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w1 = board.addWorker({ goalId: goal.id, role: "worker", title: "W1", task: "t1" });
+		const w2 = board.addWorker({ goalId: goal.id, role: "worker", title: "W2", task: "t2" });
+
+		assert.deepEqual(board.recordFileTouch(w1.id, "src/auth.ts", false), []);
+		const overlaps = board.recordFileTouch(w2.id, "src/auth.ts", true);
+		assert.equal(overlaps.length, 1);
+		assert.equal(overlaps[0].id, w1.id);
+
+		// Second edit on same file does not spam
+		assert.deepEqual(board.recordFileTouch(w2.id, "src/auth.ts", true), []);
+
+		// Read-only scout reading the same file does NOT receive an edit-overlap warning
+		const scout = board.addWorker({ goalId: goal.id, role: "scout", title: "Inspect", task: "read" });
+		board.recordFileTouch(scout.id, "/repo/src/auth.ts", false, "/repo");
+		assert.ok(scout.touchedFiles.has("src/auth.ts"));
+		assert.deepEqual(board.recordFileTouch(w2.id, "/repo/src/auth.ts", true, "/repo"), []);
+	});
+
+	it("auto-splits conflicting phases into a new goal and hands off only newly finished workers", () => {
+		const board = new TeamBoard();
+		const g1 = board.ensureGoal({
+			title: "FB PoC",
+			objective: "Build PoC",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w1 = board.addWorker({ goalId: g1.id, phase: "executing", role: "worker", title: "Core", task: "build" });
+
+		// Attempting to attach an explore scout to a goal with an active executing worker creates a new Goal
+		const g2 = board.ensureGoal({
+			goalId: g1.id,
+			title: "Explore friends",
+			objective: "Explore",
+			phase: "explore",
+			needsGoalCheck: false,
+		});
+		assert.notEqual(g2.id, g1.id);
+		assert.equal(g2.phase, "explore");
+
+		// Round 1 finishes and gets marked handed off
+		board.finishWorker(w1.id, "done", "Round 1 done");
+		assert.equal(board.clearFinished(), 0, "retain results until the independent review finishes");
+		const firstBatch = board.unhandedFinishedWorkersForGoal(g1.id);
+		assert.equal(firstBatch.length, 1);
+		board.markWorkersHandedOff(firstBatch);
+		assert.equal(board.unhandedFinishedWorkersForGoal(g1.id).length, 0);
+
+		// Round 2 attaches to g1 after round 1 is done; only round 2 appears in the next handoff
+		board.setGoalPhase(g1.id, "done");
+		const g1Again = board.ensureGoal({
+			goalId: g1.id,
+			title: "FB PoC",
+			objective: "Add comments",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		assert.equal(g1Again.id, g1.id);
+		const w2 = board.addWorker({ goalId: g1.id, phase: "executing", role: "worker", title: "Comments", task: "comments" });
+		board.finishWorker(w2.id, "done", "Round 2 done");
+
+		const secondBatch = board.unhandedFinishedWorkersForGoal(g1.id);
+		assert.equal(secondBatch.length, 1);
+		assert.equal(secondBatch[0].id, w2.id);
+		assert.equal(board.clearFinished(), 1);
+		assert.deepEqual(board.workersForGoal(g1.id), [w2]);
+	});
+
+	it("starts the requested review once, only for successful work while enabled", () => {
+		for (const [status, enabled, requested, expected] of [
+			["done", true, true, true],
+			["error", true, true, false],
+			["stopped", true, true, false],
+			["done", false, true, false],
+			["done", true, false, false],
+		]) {
+			const board = new TeamBoard();
+			const goal = board.ensureGoal({ title: "Feed", objective: "Build feed", phase: "executing", needsGoalCheck: requested });
+			const worker = board.addWorker({ goalId: goal.id, role: "worker", title: "UI", task: "Render" });
+			board.finishWorker(worker.id, status);
+
+			assert.equal(board.startGoalCheck(goal, [worker], enabled), expected);
+			assert.equal(goal.phase, expected ? "verifying" : "executing");
+			assert.equal(board.startGoalCheck(goal, [worker], true), false);
+		}
+	});
+
+	it("queues, defers, and resolves questions and Go dialogs cleanly", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Cache",
+			objective: "Add TTL cache",
+			phase: "explore",
+			needsGoalCheck: true,
+		});
+		const w = board.addWorker({ goalId: g.id, role: "scout", title: "Recon", task: "inspect" });
+
+		let receivedAnswer = "";
+		const q = board.enqueueQuestion({
+			workerId: w.id,
+			question: "Use Redis or in-memory?",
+			options: [{ label: "In-memory" }],
+			resolve: (ans) => { receivedAnswer = ans; },
+		});
+		assert.ok(q);
+		assert.equal(w.status, "waiting");
+		assert.equal(board.pendingDialogCount(), 1);
+
+		let goChoice = null;
+		const go = board.enqueueGoDialog({
+			goalId: g.id,
+			findings: ["Found existing cache.ts"],
+			proposedSteps: [{ role: "worker", title: "Wire cache", task: "Wire cache.ts" }],
+			resolve: (c) => { goChoice = c; },
+		});
+		assert.ok(go);
+		assert.equal(board.pendingDialogCount(), 2);
+
+		board.deferDialog(q.id);
+		assert.equal(board.peekDialog()?.id, go.id);
+
+		const resolvedGo = board.resolveGo(go.id, { action: "run", withGoalCheck: true });
+		assert.ok(resolvedGo);
+		assert.deepEqual(goChoice, { action: "run", withGoalCheck: true });
+
+		const resolvedQ = board.resolveQuestion(q.id, "In-memory");
+		assert.ok(resolvedQ);
+		assert.equal(receivedAnswer, "In-memory");
+		assert.equal(w.status, "running");
+		assert.equal(board.getDecisions(g.id).length, 2);
+	});
+
+	it("includes failed workers and their error reason in formatTeamSnapshot", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Init repo",
+			objective: "Save VISION.md",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w = board.addWorker({ goalId: g.id, role: "worker", title: "Save", task: "save" });
+		board.finishWorker(w.id, "error", "modelRuntime missing checkAuth");
+		board.setGoalPhase(g.id, "done", "No workers completed.");
+
+		const snap = board.formatTeamSnapshot();
+		assert.match(snap, /Failed workers/);
+		assert.match(snap, /modelRuntime missing checkAuth/);
+		assert.match(w.activity, /failed: modelRuntime/);
+	});
+
+	it("parses direct shortcuts and formats clean coordinator handoffs", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Token refresh",
+			objective: "Fix 401 race",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w = board.addWorker({ goalId: g.id, role: "worker", title: "Wrap refresh", task: "wrap" });
+
+		assert.deepEqual(parseQuickShortcut(`#${w.id} use singleFlight`, board), {
+			action: "steer",
+			workerId: w.id,
+			message: "use singleFlight",
+		});
+		assert.equal(parseQuickShortcut("#99 hello", board), null);
+		assert.deepEqual(parseQuickShortcut("scout: find refreshToken", board), {
+			action: "spawn",
+			role: "scout",
+			title: "find refreshToken",
+			task: "find refreshToken",
+		});
+
+		board.recordFileTouch(w.id, "src/auth/refresh.ts", true);
+		board.finishWorker(w.id, "done", "Wrapped in singleFlight and verified 3 concurrent 401 calls.");
+
+		const handoff = formatGoalHandoff(g, [w], board);
+		assert.match(handoff, /\[Simultan handoff\] Goal 1/);
+		assert.match(handoff, /src\/auth\/refresh\.ts/);
+		assert.match(handoff, /singleFlight/);
+	});
+
+	it("triggers threshold-based check-ins on outside writes (ignoring tmpdir), step milestones, and runtime with cooldown", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "FB PoC",
+			objective: "Keep it simple",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w = board.addWorker({ goalId: g.id, role: "worker", title: "Core", task: "build" });
+		const t0 = w.startedAt;
+
+		// Normal early work and temporary scripts in /tmp or os.tmpdir() do not trigger
+		board.recordToolStep(w.id, "writing server.js");
+		board.recordFileTouch(w.id, "/proj/server.js", true, "/proj");
+		board.recordFileTouch(w.id, "/tmp/fb-ui-test.mjs", true, "/proj");
+		board.recordFileTouch(w.id, path.join(os.tmpdir(), "verify.mjs"), true, "/proj");
+		assert.equal(isTempPath("/tmp/fb-ui-test.mjs"), true);
+		assert.equal(isTempPath("/other-repo/secret.ts"), false);
+		assert.equal(detectCheckInReason(w, t0 + 10_000), null);
+
+		// Writing outside both project and temp directories triggers immediately
+		board.recordFileTouch(w.id, "/other-repo/secret.ts", true, "/proj");
+		const outsideReason = detectCheckInReason(w, t0 + 15_000);
+		assert.match(outsideReason ?? "", /outside project/i);
+
+		// Marking check-in clears outside paths and enforces cooldown
+		board.markCheckIn(w.id, t0 + 15_000);
+		assert.equal(detectCheckInReason(w, t0 + 30_000), null);
+
+		// Step milestone after cooldown triggers
+		for (let i = 0; i < 12; i++) {
+			board.recordToolStep(w.id, `step ${i}`);
+		}
+		const stepReason = detectCheckInReason(w, t0 + 15_000 + CHECKIN_COOLDOWN_MS + 1000);
+		assert.match(stepReason ?? "", /tool steps/i);
+		board.markCheckIn(w.id, t0 + 15_000 + CHECKIN_COOLDOWN_MS + 1000);
+
+		// Long runtime triggers third check-in, then max cap stops further check-ins
+		const tLate = t0 + CHECKIN_RUNTIME_MS + CHECKIN_COOLDOWN_MS * 2;
+		const timeReason = detectCheckInReason(w, tLate);
+		assert.match(timeReason ?? "", /Running for/i);
+		board.markCheckIn(w.id, tLate);
+		assert.equal(detectCheckInReason(w, tLate + CHECKIN_RUNTIME_MS), null);
+
+		// Silent evaluator verdict parsing and prompt formatting
+		assert.deepEqual(parseCheckInVerdict("OK"), { action: "ok" });
+		assert.deepEqual(parseCheckInVerdict("ok — looks good"), { action: "ok" });
+		assert.deepEqual(parseCheckInVerdict(""), { action: "ok" });
+		assert.deepEqual(parseCheckInVerdict("Worker is refactoring unrelated files."), {
+			action: "intervene",
+			note: "Worker is refactoring unrelated files.",
+		});
+
+		const checkInMsg = formatWorkerCheckIn(w, g, "Many tool steps", "Spinning on lint errors.");
+		assert.match(checkInMsg, /\[Simultan check-in\]/);
+		assert.match(checkInMsg, /Evaluator note: Spinning on lint errors\./);
+	});
+
+	it("triages worker questions through assistant before escalating to director dialog", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Feed",
+			objective: "Build feed",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w1 = board.addWorker({ goalId: g.id, role: "worker", title: "UI", task: "ui" });
+		const w2 = board.addWorker({ goalId: g.id, role: "worker", title: "Data", task: "data" });
+
+		let w1Answer = "";
+		board.enqueueAssistantQuestion({
+			workerId: w1.id,
+			question: "Should the button say Publish or Send?",
+			resolve: (ans) => { w1Answer = ans; },
+		});
+		assert.equal(board.pendingDialogCount(), 0);
+		assert.equal(board.pendingAssistantQuestions().length, 1);
+
+		// Assistant answers minor question directly without interrupting director
+		const direct = board.answerAssistantQuestion(w1.id, "Use Publish.");
+		assert.ok(direct);
+		assert.equal(w1Answer, "Use Publish.");
+		assert.equal(w1.status, "running");
+		assert.equal(board.pendingDialogCount(), 0);
+
+		// Assistant escalates material decision to director's dialog with note
+		let w2Answer = "";
+		board.enqueueAssistantQuestion({
+			workerId: w2.id,
+			question: "Should friends be stored in a separate file?",
+			context: "Affects data model",
+			options: [{ label: "Yes, separate file" }, { label: "No, same file" }],
+			resolve: (ans) => { w2Answer = ans; },
+		});
+		const escalated = board.escalateAssistantQuestion(w2.id, "Recommend same file for PoC.");
+		assert.ok(escalated);
+		assert.equal(board.pendingAssistantQuestions().length, 0);
+		assert.equal(board.pendingDialogCount(), 1);
+		assert.match(escalated.context ?? "", /Recommend same file for PoC/);
+
+		board.resolveQuestion(escalated.id, "No, same file");
+		assert.equal(w2Answer, "No, same file");
+		for (const report of [board.formatTeamSnapshot(), formatGoalHandoff(g, [w1, w2], board)]) {
+			assert.match(report, /Assistant.*Use Publish/);
+			assert.match(report, /Director.*No, same file/);
+			assert.doesNotMatch(report, /Director.*Use Publish/);
+		}
+	});
+});

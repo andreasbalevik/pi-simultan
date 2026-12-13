@@ -1,0 +1,380 @@
+import * as path from "node:path";
+import type { Model } from "@earendil-works/pi-ai";
+import {
+	createAgentSession,
+	DefaultResourceLoader,
+	type ExtensionAPI,
+	type ExtensionContext,
+	getAgentDir,
+	ModelRuntime,
+	SessionManager,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import {
+	parseModelSpec,
+	ROLE_DEFINITIONS,
+	type RoleName,
+	type SimultanConfig,
+} from "./config.ts";
+import {
+	type CheckInVerdict,
+	type DialogOption,
+	type GoalPhase,
+	parseCheckInVerdict,
+	type TeamBoard,
+	truncate,
+	type WorkerRecord,
+} from "./team-board.ts";
+
+export interface WorkerQuestionRequest {
+	workerId: number;
+	question: string;
+	context?: string;
+	options: DialogOption[];
+	resolve: (answer: string) => void;
+}
+
+export interface SpawnWorkerOptions {
+	pi: ExtensionAPI;
+	ctx: ExtensionContext;
+	board: TeamBoard;
+	config: SimultanConfig;
+	goalId: number;
+	phase: GoalPhase;
+	role: RoleName;
+	title: string;
+	task: string;
+	onAssistantQuestion: (req: WorkerQuestionRequest) => void;
+	onProgressCheck: (worker: WorkerRecord) => void;
+	onWorkerFinished: (worker: WorkerRecord) => void;
+}
+
+let sharedModelRuntimePromise: Promise<ModelRuntime> | null = null;
+
+function getSharedModelRuntime(): Promise<ModelRuntime> {
+	if (!sharedModelRuntimePromise) {
+		sharedModelRuntimePromise = ModelRuntime.create();
+	}
+	return sharedModelRuntimePromise;
+}
+
+export async function resolveConfiguredModel(
+	spec: string | undefined,
+	ctx: ExtensionContext,
+): Promise<Model<any> | undefined> {
+	if (!spec) return ctx.model;
+	const parsed = parseModelSpec(spec);
+	const registry = ctx.modelRegistry as any;
+
+	if (parsed.provider && typeof registry.getModel === "function") {
+		const exact = registry.getModel(parsed.provider, parsed.id);
+		if (exact) return exact;
+	}
+	if (typeof registry.getAvailable === "function") {
+		const available: Model<any>[] = await registry.getAvailable();
+		const match = available.find((m) =>
+			parsed.provider
+				? m.provider === parsed.provider && m.id === parsed.id
+				: m.id === parsed.id || `${m.provider}/${m.id}` === spec,
+		);
+		if (match) return match;
+	}
+	return ctx.model;
+}
+
+function shortPath(filePath: string, cwd: string): string {
+	const rel = path.relative(cwd, filePath);
+	const display = rel && !rel.startsWith("..") ? rel : filePath;
+	return truncate(display, 34);
+}
+
+export async function evaluateWorkerCheckIn(opts: {
+	pi: ExtensionAPI;
+	ctx: ExtensionContext;
+	config: SimultanConfig;
+	worker: WorkerRecord;
+	checkInPrompt: string;
+}): Promise<CheckInVerdict> {
+	const { pi, ctx, config, worker, checkInPrompt } = opts;
+	const modelRuntime = await getSharedModelRuntime();
+	const requested = await resolveConfiguredModel(config.evaluatorModel ?? config.roles.scout.model, ctx);
+	const model = requested
+		? (modelRuntime.getModel(requested.provider, requested.id) ?? requested)
+		: undefined;
+	if (!model) {
+		return { action: "intervene", note: "No evaluator model available." };
+	}
+
+	const reply = await modelRuntime.completeSimple(
+		model,
+		{
+			systemPrompt:
+				'You monitor a running background worker. Compare its recent steps and edited files against the goal. Reply with exactly "OK" if the worker is on track. Only if it is genuinely drifting, spinning, stuck, or violating scope, reply with one short sentence stating the concrete issue.',
+			messages: [{ role: "user", content: checkInPrompt, timestamp: Date.now() }],
+		},
+		{ reasoning: "low", maxTokens: 200 },
+	);
+
+	if (reply.usage && reply.provider && reply.model) {
+		pi.appendUsage({
+			kind: "subagent",
+			provider: reply.provider,
+			model: reply.model,
+			usage: reply.usage,
+			note: `#${worker.id} check-in`,
+		});
+	}
+
+	const text = reply.content
+		.filter((c): c is { type: "text"; text: string } => c.type === "text")
+		.map((c) => c.text)
+		.join("\n")
+		.trim();
+	return parseCheckInVerdict(text);
+}
+
+function describeToolActivity(toolName: string, args: unknown, cwd: string): string {
+	const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+	const filePath = typeof a.path === "string" ? a.path : undefined;
+	switch (toolName) {
+		case "read":
+			return filePath ? `reading ${shortPath(filePath, cwd)}` : "reading file";
+		case "edit":
+			return filePath ? `editing ${shortPath(filePath, cwd)}` : "editing file";
+		case "write":
+			return filePath ? `writing ${shortPath(filePath, cwd)}` : "writing file";
+		case "grep":
+			return typeof a.pattern === "string" ? `searching "${truncate(a.pattern, 28)}"` : "searching code";
+		case "find":
+			return typeof a.pattern === "string" ? `finding ${truncate(a.pattern, 30)}` : "finding files";
+		case "ls":
+			return filePath ? `listing ${shortPath(filePath, cwd)}` : "listing files";
+		case "bash":
+			return typeof a.command === "string" ? `running: ${truncate(a.command, 32)}` : "running command";
+		case "team_context":
+			return "checking team status";
+		case "ask_assistant":
+			return "asking assistant…";
+		default:
+			return toolName;
+	}
+}
+
+function buildCustomTools(
+	worker: WorkerRecord,
+	board: TeamBoard,
+	onAssistantQuestion: (req: WorkerQuestionRequest) => void,
+): ToolDefinition[] {
+	const askAssistantTool: ToolDefinition = {
+		name: "ask_assistant",
+		label: "Ask Assistant",
+		description:
+			"Ask the assistant/coordinator when an important decision, contradiction, or blocker arises. The assistant handles routine/already-decided items directly and escalates material product or architecture calls to the human director. Pauses only this worker until answered.",
+		parameters: Type.Object({
+			question: Type.String({ description: "Clear, direct question" }),
+			context: Type.Optional(
+				Type.String({ description: "Short context or why this decision matters" }),
+			),
+			options: Type.Optional(
+				Type.Array(
+					Type.Object({
+						label: Type.String({ description: "Short option label" }),
+						description: Type.Optional(Type.String({ description: "Tradeoff or detail" })),
+					}),
+					{ description: "Optional concrete choices for quick selection" },
+				),
+			),
+		}),
+		async execute(_toolCallId, params, signal) {
+			if (signal?.aborted) {
+				return {
+					content: [{ type: "text", text: "Worker was stopped before receiving an answer." }],
+					details: {},
+				};
+			}
+
+			const answer = await new Promise<string>((resolve) => {
+				let settled = false;
+				const finish = (value: string) => {
+					if (settled) return;
+					settled = true;
+					resolve(value);
+				};
+
+				const onAbort = () => finish("Worker was stopped before receiving an answer.");
+				signal?.addEventListener("abort", onAbort, { once: true });
+
+				onAssistantQuestion({
+					workerId: worker.id,
+					question: params.question,
+					context: params.context,
+					options: params.options ?? [],
+					resolve: (val) => {
+						signal?.removeEventListener("abort", onAbort);
+						finish(val);
+					},
+				});
+			});
+
+			return {
+				content: [{ type: "text", text: `Reply: ${answer}` }],
+				details: { answer },
+			};
+		},
+	};
+
+	const teamContextTool: ToolDefinition = {
+		name: "team_context",
+		label: "Team Context",
+		description:
+			"Read a live snapshot of all active goals, other workers, touched files, and decisions so you stay coordinated with the team.",
+		parameters: Type.Object({}),
+		async execute() {
+			return {
+				content: [{ type: "text", text: board.formatTeamSnapshot(worker.id) }],
+				details: {},
+			};
+		},
+	};
+
+	return [askAssistantTool, teamContextTool];
+}
+
+export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
+	const {
+		pi,
+		ctx,
+		board,
+		config,
+		goalId,
+		phase,
+		role,
+		title,
+		task,
+		onAssistantQuestion,
+		onProgressCheck,
+		onWorkerFinished,
+	} = opts;
+	const roleDef = ROLE_DEFINITIONS[role];
+	const worker = board.addWorker({ goalId, phase, role, title, task });
+
+	let stoppedByUser = false;
+
+	const run = async () => {
+		let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+		let unsubscribe: (() => void) | undefined;
+
+		try {
+			const roleCfg = config.roles[role];
+			const modelRuntime = await getSharedModelRuntime();
+			const requestedModel = await resolveConfiguredModel(roleCfg.model, ctx);
+			const model = requestedModel
+				? (modelRuntime.getModel(requestedModel.provider, requestedModel.id) ?? requestedModel)
+				: undefined;
+			const thinkingLevel = roleCfg.thinkingLevel ?? roleDef.defaultThinking;
+			const agentDir = getAgentDir();
+			const teamSnapshot = board.formatTeamSnapshot(worker.id);
+
+			const resourceLoader = new DefaultResourceLoader({
+				cwd: ctx.cwd,
+				agentDir,
+				noExtensions: true,
+				noSkills: true,
+				noPromptTemplates: true,
+				noThemes: true,
+				systemPromptOverride: () => roleDef.systemPrompt,
+				appendSystemPromptOverride: () => [
+					`## Live Team Snapshot (at start)\n${teamSnapshot}`,
+				],
+			});
+			await resourceLoader.reload();
+
+			const created = await createAgentSession({
+				cwd: ctx.cwd,
+				agentDir,
+				modelRuntime,
+				model,
+				thinkingLevel,
+				tools: roleDef.tools,
+				customTools: buildCustomTools(worker, board, onAssistantQuestion),
+				resourceLoader,
+				sessionManager: SessionManager.inMemory(ctx.cwd),
+			});
+			session = created.session;
+
+			worker.steer = async (message: string) => {
+				if (!session) return;
+				await session.steer(message);
+				board.updateActivity(worker.id, `new message: ${truncate(message, 30)}`);
+			};
+
+			worker.abort = async () => {
+				stoppedByUser = true;
+				if (!session) return;
+				await session.abort();
+			};
+
+			unsubscribe = session.subscribe((event: any) => {
+				if (event.type === "tool_execution_start") {
+					board.recordToolStep(worker.id, describeToolActivity(event.toolName, event.args, ctx.cwd));
+					const filePath = typeof event.args?.path === "string" ? event.args.path : undefined;
+					if (filePath && (event.toolName === "read" || event.toolName === "edit" || event.toolName === "write")) {
+						const isEdit = event.toolName === "edit" || event.toolName === "write";
+						const overlapping = board.recordFileTouch(worker.id, filePath, isEdit, ctx.cwd);
+						for (const other of overlapping) {
+							const note = `[Team notice] Worker #${worker.id} (${worker.role}: "${worker.title}") is ${isEdit ? "editing" : "reading"} "${shortPath(filePath, ctx.cwd)}", which you also touched. Call team_context before overwriting anything.`;
+							void other.steer?.(note);
+						}
+					}
+					onProgressCheck(worker);
+				} else if (event.type === "tool_execution_end") {
+					if (worker.status === "running") {
+						board.updateActivity(worker.id, "thinking…");
+					}
+				} else if (event.type === "message_start" && event.message?.role === "assistant") {
+					if (worker.status === "running") {
+						board.updateActivity(worker.id, "thinking…");
+					}
+				} else if (event.type === "message_end" && event.message?.role === "assistant" && event.message?.usage) {
+					const msg = event.message;
+					if (msg.provider && msg.model) {
+						pi.appendUsage({
+							kind: "subagent",
+							provider: msg.provider,
+							model: msg.model,
+							usage: msg.usage,
+							note: `#${worker.id} ${role}: ${worker.title}`,
+						});
+					}
+				}
+			});
+
+			board.updateActivity(worker.id, "working…");
+			await session.prompt(task);
+
+			if (stoppedByUser) {
+				board.finishWorker(worker.id, "stopped");
+			} else {
+				const finalText = session.getLastAssistantText()?.trim() || "(No text response returned)";
+				board.finishWorker(worker.id, "done", finalText);
+			}
+		} catch (err) {
+			if (stoppedByUser) {
+				board.finishWorker(worker.id, "stopped");
+			} else {
+				const msg = err instanceof Error ? err.message : String(err);
+				board.finishWorker(worker.id, "error", msg);
+			}
+		} finally {
+			unsubscribe?.();
+			session?.dispose();
+			worker.steer = undefined;
+			worker.abort = undefined;
+			onWorkerFinished(worker);
+		}
+	};
+
+	void run();
+	return worker;
+}

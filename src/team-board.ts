@@ -1,0 +1,839 @@
+import * as os from "node:os";
+import * as path from "node:path";
+import type { RoleName } from "./config.ts";
+
+export type GoalPhase = "explore" | "awaiting_go" | "executing" | "verifying" | "done";
+export type WorkerStatus = "running" | "waiting" | "done" | "error" | "stopped";
+
+export interface DialogOption {
+	label: string;
+	description?: string;
+}
+
+export interface ProposedStep {
+	role: RoleName;
+	title: string;
+	task: string;
+}
+
+export interface PendingQuestionDialog {
+	kind: "question";
+	id: string;
+	goalId: number;
+	workerId: number;
+	workerRole: RoleName;
+	workerTitle: string;
+	question: string;
+	context?: string;
+	options: DialogOption[];
+	createdAt: number;
+	resolve: (answer: string) => void;
+}
+
+export interface PendingGoDialog {
+	kind: "go";
+	id: string;
+	goalId: number;
+	goalTitle: string;
+	findings: string[];
+	pushback?: string;
+	proposedSteps: ProposedStep[];
+	createdAt: number;
+	resolve: (choice: GoDecision) => void;
+}
+
+export type GoDecision =
+	| { action: "run"; withGoalCheck: boolean }
+	| { action: "explore_more"; instruction: string }
+	| { action: "adjust"; instruction: string }
+	| { action: "cancel" };
+
+export type PendingDialog = PendingQuestionDialog | PendingGoDialog;
+
+export interface TeamDecision {
+	author: "assistant" | "director";
+	id: number;
+	goalId: number;
+	sourceLabel: string;
+	question: string;
+	answer: string;
+	timestamp: number;
+}
+
+export interface GoalRecord {
+	id: number;
+	title: string;
+	objective: string;
+	phase: GoalPhase;
+	needsGoalCheck: boolean;
+	createdAt: number;
+	finishedAt?: number;
+	summary?: string;
+}
+
+export interface WorkerRecord {
+	id: number;
+	goalId: number;
+	phase: GoalPhase;
+	role: RoleName;
+	title: string;
+	task: string;
+	status: WorkerStatus;
+	activity: string;
+	toolCount: number;
+	recentSteps: string[];
+	outsideEditPaths: Set<string>;
+	checkInCount: number;
+	checkInToolMilestone: number;
+	lastCheckInAt?: number;
+	startedAt: number;
+	finishedAt?: number;
+	touchedFiles: Set<string>;
+	editedFiles: Set<string>;
+	handedOff?: boolean;
+	summary?: string;
+	error?: string;
+	steer?: (message: string) => Promise<void> | void;
+	abort?: () => Promise<void> | void;
+}
+
+export class TeamBoard {
+	private nextGoalId = 1;
+	private nextWorkerId = 1;
+	private nextDecisionId = 1;
+	private goals = new Map<number, GoalRecord>();
+	private workers = new Map<number, WorkerRecord>();
+	private dialogQueue: PendingDialog[] = [];
+	private assistantQuestions = new Map<number, PendingQuestionDialog>();
+	private decisions: TeamDecision[] = [];
+	private notifiedOverlaps = new Set<string>();
+	private listeners = new Set<() => void>();
+
+	subscribe(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	private emit(): void {
+		for (const listener of this.listeners) {
+			listener();
+		}
+	}
+
+	ensureGoal(input: {
+		goalId?: number;
+		title: string;
+		objective: string;
+		phase: GoalPhase;
+		needsGoalCheck: boolean;
+	}): GoalRecord {
+		if (input.goalId !== undefined) {
+			const existing = this.goals.get(input.goalId);
+			if (existing) {
+				const activeSameGoal = this.activeWorkersForGoal(existing.id);
+				const hasConflictingPhase = activeSameGoal.some((w) => w.phase !== input.phase);
+				if (!hasConflictingPhase) {
+					if (existing.phase === "done") existing.phase = input.phase;
+					if (input.needsGoalCheck) existing.needsGoalCheck = true;
+					this.emit();
+					return existing;
+				}
+			}
+		}
+
+		const goal: GoalRecord = {
+			id: this.nextGoalId++,
+			title: input.title.trim() || truncate(input.objective, 44),
+			objective: input.objective,
+			phase: input.phase,
+			needsGoalCheck: input.needsGoalCheck,
+			createdAt: Date.now(),
+		};
+		this.goals.set(goal.id, goal);
+		this.emit();
+		return goal;
+	}
+
+	getGoal(id: number): GoalRecord | undefined {
+		return this.goals.get(id);
+	}
+
+	listGoals(): GoalRecord[] {
+		return Array.from(this.goals.values());
+	}
+
+	setGoalPhase(goalId: number, phase: GoalPhase, summary?: string): void {
+		const goal = this.goals.get(goalId);
+		if (!goal) return;
+		goal.phase = phase;
+		if (phase === "done") {
+			goal.finishedAt = Date.now();
+			if (summary) goal.summary = summary;
+		}
+		this.emit();
+	}
+
+	addWorker(input: { goalId: number; phase?: GoalPhase; role: RoleName; title: string; task: string }): WorkerRecord {
+		const goal = this.goals.get(input.goalId);
+		const worker: WorkerRecord = {
+			id: this.nextWorkerId++,
+			goalId: input.goalId,
+			phase: input.phase ?? goal?.phase ?? "executing",
+			role: input.role,
+			title: input.title.trim() || truncate(input.task, 44),
+			task: input.task,
+			status: "running",
+			activity: "starting…",
+			toolCount: 0,
+			recentSteps: [],
+			outsideEditPaths: new Set(),
+			checkInCount: 0,
+			checkInToolMilestone: 0,
+			startedAt: Date.now(),
+			touchedFiles: new Set(),
+			editedFiles: new Set(),
+		};
+		this.workers.set(worker.id, worker);
+		this.emit();
+		return worker;
+	}
+
+	getWorker(id: number): WorkerRecord | undefined {
+		return this.workers.get(id);
+	}
+
+	listWorkers(): WorkerRecord[] {
+		return Array.from(this.workers.values());
+	}
+
+	workersForGoal(goalId: number): WorkerRecord[] {
+		return this.listWorkers().filter((w) => w.goalId === goalId);
+	}
+
+	activeWorkers(): WorkerRecord[] {
+		return this.listWorkers().filter((w) => w.status === "running" || w.status === "waiting");
+	}
+
+	activeWorkersForGoal(goalId: number): WorkerRecord[] {
+		return this.activeWorkers().filter((w) => w.goalId === goalId);
+	}
+
+	updateActivity(workerId: number, activity: string): void {
+		const w = this.workers.get(workerId);
+		if (!w || (w.status !== "running" && w.status !== "waiting")) return;
+		w.activity = activity;
+		this.emit();
+	}
+
+	recordToolStep(workerId: number, activity: string): void {
+		const w = this.workers.get(workerId);
+		if (!w || (w.status !== "running" && w.status !== "waiting")) return;
+		w.toolCount += 1;
+		w.activity = activity;
+		w.recentSteps.push(activity);
+		if (w.recentSteps.length > 8) {
+			w.recentSteps.shift();
+		}
+		this.emit();
+	}
+
+	markCheckIn(workerId: number, now = Date.now()): void {
+		const w = this.workers.get(workerId);
+		if (!w) return;
+		w.lastCheckInAt = now;
+		w.checkInCount += 1;
+		w.checkInToolMilestone = w.toolCount;
+		w.outsideEditPaths.clear();
+		this.emit();
+	}
+
+	unhandedFinishedWorkersForGoal(goalId: number): WorkerRecord[] {
+		return this.workersForGoal(goalId).filter(
+			(w) => !w.handedOff && (w.status === "done" || w.status === "error" || w.status === "stopped"),
+		);
+	}
+
+	startGoalCheck(goal: GoalRecord, finished: WorkerRecord[], enabled: boolean): boolean {
+		if (goal.phase !== "executing" || !goal.needsGoalCheck) return false;
+		goal.needsGoalCheck = false;
+		if (!enabled || finished.some(w => w.status !== "done")) return false;
+
+		this.setGoalPhase(goal.id, "verifying");
+		return true;
+	}
+
+	markWorkersHandedOff(workers: WorkerRecord[]): void {
+		for (const w of workers) {
+			w.handedOff = true;
+		}
+	}
+
+	recordFileTouch(workerId: number, filePath: string, isEdit: boolean, cwd?: string): WorkerRecord[] {
+		const w = this.workers.get(workerId);
+		if (!w || !filePath) return [];
+		const normalized = normalizeBoardPath(filePath, cwd);
+		w.touchedFiles.add(normalized);
+		if (isEdit) {
+			w.editedFiles.add(normalized);
+			if (cwd && isPathOutsideCwd(filePath, cwd) && !isTempPath(filePath, cwd)) {
+				w.outsideEditPaths.add(normalized);
+			}
+		}
+
+		const overlapping: WorkerRecord[] = [];
+		for (const other of this.activeWorkers()) {
+			if (other.id === workerId) continue;
+			// Only warn roles that can actually edit files; read-only scouts/advisors don't overwrite
+			if (other.role !== "worker") continue;
+			const otherTouched = other.touchedFiles.has(normalized);
+			const otherEdited = other.editedFiles.has(normalized);
+			if ((isEdit && otherTouched) || (!isEdit && otherEdited && w.role === "worker")) {
+				const pairKey = [Math.min(workerId, other.id), Math.max(workerId, other.id), normalized].join(":");
+				if (!this.notifiedOverlaps.has(pairKey)) {
+					this.notifiedOverlaps.add(pairKey);
+					overlapping.push(other);
+				}
+			}
+		}
+
+		this.emit();
+		return overlapping;
+	}
+
+	finishWorker(workerId: number, status: "done" | "error" | "stopped", detail?: string): void {
+		const w = this.workers.get(workerId);
+		if (!w) return;
+		w.status = status;
+		w.finishedAt = Date.now();
+		if (status === "done") {
+			w.summary = detail;
+			w.activity = "done";
+		} else if (status === "error") {
+			w.error = detail;
+			w.activity = detail ? `failed: ${truncate(detail, 34)}` : "failed";
+		} else {
+			w.activity = "stopped";
+		}
+
+		this.dialogQueue = this.dialogQueue.filter(
+			(d) => !(d.kind === "question" && d.workerId === workerId),
+		);
+		this.assistantQuestions.delete(workerId);
+		this.emit();
+	}
+
+	enqueueAssistantQuestion(input: {
+		workerId: number;
+		question: string;
+		context?: string;
+		options?: DialogOption[];
+		resolve: (answer: string) => void;
+	}): PendingQuestionDialog | null {
+		const w = this.workers.get(input.workerId);
+		if (!w) return null;
+
+		const item: PendingQuestionDialog = {
+			kind: "question",
+			id: `q-${w.id}-${Date.now()}`,
+			goalId: w.goalId,
+			workerId: w.id,
+			workerRole: w.role,
+			workerTitle: w.title,
+			question: input.question,
+			context: input.context,
+			options: input.options ?? [],
+			createdAt: Date.now(),
+			resolve: input.resolve,
+		};
+
+		w.status = "waiting";
+		w.activity = `asking assistant: ${truncate(input.question, 30)}`;
+		this.assistantQuestions.set(w.id, item);
+		this.emit();
+		return item;
+	}
+
+	getAssistantQuestion(workerId: number): PendingQuestionDialog | undefined {
+		return this.assistantQuestions.get(workerId);
+	}
+
+	pendingAssistantQuestions(): PendingQuestionDialog[] {
+		return Array.from(this.assistantQuestions.values());
+	}
+
+	answerAssistantQuestion(
+		workerId: number,
+		answer: string,
+	): { item: PendingQuestionDialog; decision: TeamDecision } | null {
+		const item = this.assistantQuestions.get(workerId);
+		if (!item) return null;
+		this.assistantQuestions.delete(workerId);
+
+		const w = this.workers.get(workerId);
+		if (w && w.status === "waiting") {
+			w.status = "running";
+			w.activity = "resuming with answer…";
+		}
+
+		const decision: TeamDecision = {
+			id: this.nextDecisionId++,
+			goalId: item.goalId,
+			author: "assistant",
+			sourceLabel: `#${item.workerId} ${item.workerRole} (${item.workerTitle})`,
+			question: item.question,
+			answer,
+			timestamp: Date.now(),
+		};
+		this.decisions.push(decision);
+		this.emit();
+
+		item.resolve(answer);
+		return { item, decision };
+	}
+
+	escalateAssistantQuestion(workerId: number, note?: string): PendingQuestionDialog | null {
+		const item = this.assistantQuestions.get(workerId);
+		if (!item) return null;
+		this.assistantQuestions.delete(workerId);
+
+		if (note?.trim()) {
+			const prefix = `Assistant note: ${note.trim()}`;
+			item.context = item.context?.trim() ? `${prefix}\n\n${item.context.trim()}` : prefix;
+		}
+
+		const w = this.workers.get(workerId);
+		if (w && w.status === "waiting") {
+			w.activity = `waiting: ${truncate(item.question, 38)}`;
+		}
+
+		this.dialogQueue.push(item);
+		this.emit();
+		return item;
+	}
+
+	enqueueQuestion(input: {
+		workerId: number;
+		question: string;
+		context?: string;
+		options?: DialogOption[];
+		resolve: (answer: string) => void;
+	}): PendingQuestionDialog | null {
+		const w = this.workers.get(input.workerId);
+		if (!w) return null;
+
+		const item: PendingQuestionDialog = {
+			kind: "question",
+			id: `q-${w.id}-${Date.now()}`,
+			goalId: w.goalId,
+			workerId: w.id,
+			workerRole: w.role,
+			workerTitle: w.title,
+			question: input.question,
+			context: input.context,
+			options: input.options ?? [],
+			createdAt: Date.now(),
+			resolve: input.resolve,
+		};
+
+		w.status = "waiting";
+		w.activity = `waiting: ${truncate(input.question, 38)}`;
+		this.dialogQueue.push(item);
+		this.emit();
+		return item;
+	}
+
+	enqueueGoDialog(input: {
+		goalId: number;
+		findings: string[];
+		pushback?: string;
+		proposedSteps: ProposedStep[];
+		resolve: (choice: GoDecision) => void;
+	}): PendingGoDialog | null {
+		const goal = this.goals.get(input.goalId);
+		if (!goal) return null;
+
+		// Replace any stale Go dialog for the same goal
+		this.dialogQueue = this.dialogQueue.filter(
+			(d) => !(d.kind === "go" && d.goalId === input.goalId),
+		);
+
+		const item: PendingGoDialog = {
+			kind: "go",
+			id: `go-${goal.id}-${Date.now()}`,
+			goalId: goal.id,
+			goalTitle: goal.title,
+			findings: input.findings,
+			pushback: input.pushback,
+			proposedSteps: input.proposedSteps,
+			createdAt: Date.now(),
+			resolve: input.resolve,
+		};
+
+		goal.phase = "awaiting_go";
+		this.dialogQueue.push(item);
+		this.emit();
+		return item;
+	}
+
+	peekDialog(): PendingDialog | undefined {
+		return this.dialogQueue[0];
+	}
+
+	pendingDialogCount(): number {
+		return this.dialogQueue.length;
+	}
+
+	deferDialog(dialogId: string): void {
+		const idx = this.dialogQueue.findIndex((d) => d.id === dialogId);
+		if (idx < 0 || this.dialogQueue.length <= 1) return;
+		const [item] = this.dialogQueue.splice(idx, 1);
+		this.dialogQueue.push(item);
+		this.emit();
+	}
+
+	resolveQuestion(dialogId: string, answer: string): { item: PendingQuestionDialog; decision: TeamDecision } | null {
+		const idx = this.dialogQueue.findIndex((d) => d.id === dialogId && d.kind === "question");
+		if (idx < 0) return null;
+		const [item] = this.dialogQueue.splice(idx, 1) as [PendingQuestionDialog];
+
+		const w = this.workers.get(item.workerId);
+		if (w && w.status === "waiting") {
+			w.status = "running";
+			w.activity = "resuming with answer…";
+		}
+
+		const decision: TeamDecision = {
+			id: this.nextDecisionId++,
+			goalId: item.goalId,
+			author: "director",
+			sourceLabel: `#${item.workerId} ${item.workerRole} (${item.workerTitle})`,
+			question: item.question,
+			answer,
+			timestamp: Date.now(),
+		};
+		this.decisions.push(decision);
+		this.emit();
+
+		item.resolve(answer);
+		return { item, decision };
+	}
+
+	resolveGo(dialogId: string, choice: GoDecision): { item: PendingGoDialog; decision: TeamDecision } | null {
+		const idx = this.dialogQueue.findIndex((d) => d.id === dialogId && d.kind === "go");
+		if (idx < 0) return null;
+		const [item] = this.dialogQueue.splice(idx, 1) as [PendingGoDialog];
+
+		const summaryAnswer =
+			choice.action === "run"
+				? choice.withGoalCheck
+					? "Run execution + goal check"
+					: "Run execution"
+				: choice.action === "explore_more"
+					? `Explore more: ${choice.instruction}`
+					: choice.action === "adjust"
+						? `Adjust plan: ${choice.instruction}`
+						: "Cancelled";
+
+		const decision: TeamDecision = {
+			id: this.nextDecisionId++,
+			goalId: item.goalId,
+			author: "director",
+			sourceLabel: `Goal ${item.goalId} (${item.goalTitle})`,
+			question: "Ready to execute?",
+			answer: summaryAnswer,
+			timestamp: Date.now(),
+		};
+		this.decisions.push(decision);
+		this.emit();
+
+		item.resolve(choice);
+		return { item, decision };
+	}
+
+	getDecisions(goalId?: number): TeamDecision[] {
+		if (goalId === undefined) return [...this.decisions];
+		return this.decisions.filter((d) => d.goalId === goalId);
+	}
+
+	clearFinished(): number {
+		let removed = 0;
+		for (const [id, w] of this.workers) {
+			if (w.handedOff) {
+				this.workers.delete(id);
+				removed++;
+			}
+		}
+		for (const [gid, g] of this.goals) {
+			if (g.phase === "done" && this.workersForGoal(gid).length === 0) {
+				this.goals.delete(gid);
+			}
+		}
+		if (removed > 0) this.emit();
+		return removed;
+	}
+
+	formatTeamSnapshot(excludeWorkerId?: number): string {
+		const goals = this.listGoals();
+		const workers = this.listWorkers().filter((w) => w.id !== excludeWorkerId);
+		if (goals.length === 0 && workers.length === 0 && this.decisions.length === 0) {
+			return "No active goals or workers yet.";
+		}
+
+		const lines: string[] = [];
+
+		const activeGoals = goals.filter((g) => g.phase !== "done");
+		if (activeGoals.length > 0) {
+			lines.push("## Active goals and workers");
+			for (const g of activeGoals) {
+				lines.push(`- Goal ${g.id} [${phaseLabel(g.phase)}]: "${g.title}"`);
+				for (const w of workers.filter((x) => x.goalId === g.id)) {
+					const files = w.editedFiles.size > 0
+						? ` | edited: ${Array.from(w.editedFiles).slice(0, 5).join(", ")}`
+						: w.touchedFiles.size > 0
+							? ` | reading: ${Array.from(w.touchedFiles).slice(0, 4).join(", ")}`
+							: "";
+					lines.push(`  - #${w.id} [${w.role}] "${w.title}" (${w.status}: ${w.activity})${files}`);
+				}
+			}
+		}
+
+		const recentDone = workers.filter((w) => w.status === "done").slice(-5);
+		if (recentDone.length > 0) {
+			lines.push("## Recently completed work");
+			for (const w of recentDone) {
+				const brief = w.summary ? truncate(w.summary, 150) : "done";
+				lines.push(`- #${w.id} [${w.role}] (Goal ${w.goalId}) "${w.title}": ${brief}`);
+			}
+		}
+
+		const recentErrors = workers.filter((w) => w.status === "error").slice(-5);
+		if (recentErrors.length > 0) {
+			lines.push("## Failed workers");
+			for (const w of recentErrors) {
+				lines.push(`- #${w.id} [${w.role}] (Goal ${w.goalId}) "${w.title}": ${truncate(w.error ?? "Unknown error", 180)}`);
+			}
+		}
+
+		if (this.decisions.length > 0) {
+			lines.push("## Decisions");
+			for (const d of this.decisions.slice(-8)) {
+				lines.push(`- ${d.author === "director" ? "Director" : "Assistant"} (${d.sourceLabel}) ${truncate(d.question, 80)} → ${truncate(d.answer, 110)}`);
+			}
+		}
+
+		return lines.join("\n") || "No active goals or workers yet.";
+	}
+}
+
+export type ShortcutCommand =
+	| { action: "steer"; workerId: number; message: string }
+	| { action: "spawn"; role: RoleName; title: string; task: string };
+
+/** Fast 0ms shortcuts in input: "#2 <msg>" or "scout:/worker:/advisor: <task>". */
+export function parseQuickShortcut(rawText: string, board: TeamBoard): ShortcutCommand | null {
+	const text = rawText.trim();
+	if (!text) return null;
+
+	const idMatch = text.match(/^#(\d+)\s+([\s\S]+)$/);
+	if (idMatch) {
+		const workerId = Number(idMatch[1]);
+		const target = board.getWorker(workerId);
+		if (target && (target.status === "running" || target.status === "waiting")) {
+			return { action: "steer", workerId, message: idMatch[2].trim() };
+		}
+	}
+
+	const roleMatch = text.match(/^@?(scout|worker|advisor)\s*:\s*([\s\S]+)$/i);
+	if (roleMatch) {
+		const role = roleMatch[1].toLowerCase() as RoleName;
+		const task = roleMatch[2].trim();
+		if (task) {
+			const words = task.replace(/\s+/g, " ").split(" ").slice(0, 6).join(" ");
+			return { action: "spawn", role, title: truncate(words, 44), task };
+		}
+	}
+
+	return null;
+}
+
+/** Formats completed worker results for a goal so the coordinator can act with full context. */
+export function formatGoalHandoff(goal: GoalRecord, workers: WorkerRecord[], board: TeamBoard): string {
+	const lines: string[] = [
+		`[Simultan handoff] Goal ${goal.id} ("${goal.title}") — phase: ${phaseLabel(goal.phase)}`,
+		`Original objective: ${goal.objective}`,
+		"",
+	];
+
+	for (const w of workers) {
+		const files = w.editedFiles.size > 0 ? ` | edited: ${Array.from(w.editedFiles).join(", ")}` : "";
+		lines.push(`### #${w.id} [${w.role}] ${w.title} (${w.status}${files})`);
+		if (w.status === "error") {
+			lines.push(`Error: ${w.error ?? "Unknown error"}`);
+		} else if (w.summary) {
+			lines.push(w.summary);
+		} else {
+			lines.push(`Status: ${w.status}`);
+		}
+		lines.push("");
+	}
+
+	const decisions = board.getDecisions(goal.id);
+	if (decisions.length > 0) {
+		lines.push("### Decisions for this goal");
+		for (const d of decisions) {
+			lines.push(`- ${d.author === "director" ? "Director" : "Assistant"}: ${d.question} → ${d.answer}`);
+		}
+	}
+
+	return lines.join("\n").trim();
+}
+
+export function phaseLabel(phase: GoalPhase): string {
+	switch (phase) {
+		case "explore":
+			return "Explore";
+		case "awaiting_go":
+			return "Awaiting Go";
+		case "executing":
+			return "Executing";
+		case "verifying":
+			return "Verifying";
+		case "done":
+			return "Done";
+	}
+}
+
+export function truncate(text: string, maxLen: number): string {
+	const single = text.replace(/\s+/g, " ").trim();
+	if (single.length <= maxLen) return single;
+	return `${single.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+export const CHECKIN_COOLDOWN_MS = 90_000;
+export const CHECKIN_MIN_STEPS = 12;
+export const CHECKIN_STEP_INTERVAL = 10;
+export const CHECKIN_RUNTIME_MS = 180_000;
+export const CHECKIN_MAX_PER_WORKER = 3;
+
+/** Detects when a running worker likely needs a quick assistant check-in to prevent drift or spinning. */
+export function detectCheckInReason(worker: WorkerRecord, now = Date.now()): string | null {
+	if (worker.status !== "running") return null;
+	if (worker.checkInCount >= CHECKIN_MAX_PER_WORKER) return null;
+	if (worker.lastCheckInAt !== undefined && now - worker.lastCheckInAt < CHECKIN_COOLDOWN_MS) {
+		return null;
+	}
+
+	if (worker.outsideEditPaths.size > 0) {
+		const paths = Array.from(worker.outsideEditPaths).slice(0, 3).join(", ");
+		return `Edited file outside project (${paths})`;
+	}
+
+	if (
+		worker.toolCount >= CHECKIN_MIN_STEPS &&
+		worker.toolCount >= worker.checkInToolMilestone + CHECKIN_STEP_INTERVAL
+	) {
+		return `Many tool steps (${worker.toolCount} steps) without finishing`;
+	}
+
+	if (now - worker.startedAt >= CHECKIN_RUNTIME_MS) {
+		return `Running for ${formatElapsed(worker.startedAt, now)} without finishing`;
+	}
+
+	return null;
+}
+
+export function formatWorkerCheckIn(
+	worker: WorkerRecord,
+	goal: GoalRecord | undefined,
+	reason: string,
+	evaluatorNote?: string,
+): string {
+	const files = worker.editedFiles.size > 0
+		? Array.from(worker.editedFiles).slice(0, 6).join(", ")
+		: "none yet";
+	const steps = worker.recentSteps.slice(-6).map((s) => `- ${s}`).join("\n") || "- (no steps logged)";
+
+	return [
+		`[Simultan check-in] Worker #${worker.id} [${worker.role}] "${worker.title}" (Goal ${worker.goalId})`,
+		goal ? `Original objective: ${goal.objective}` : `Task: ${worker.task}`,
+		`Check-in reason: ${reason}`,
+		evaluatorNote ? `Evaluator note: ${evaluatorNote}` : "",
+		`Status: ${formatElapsed(worker.startedAt)} · ${worker.toolCount} steps · edited files: ${files}`,
+		"Recent steps:",
+		steps,
+		"",
+		"If drifting, steer the worker back to the goal. Stop only if genuinely stuck.",
+	].filter((line, idx, arr) => line !== "" || (idx > 0 && arr[idx - 1] !== "")).join("\n");
+}
+
+export function formatAssistantQuestion(
+	item: PendingQuestionDialog,
+	goal: GoalRecord | undefined,
+): string {
+	const lines = [
+		`[Simultan question] Worker #${item.workerId} [${item.workerRole}] "${item.workerTitle}" (Goal ${item.goalId}) needs clarification:`,
+		goal ? `Goal: ${goal.title} — ${goal.objective}` : "",
+		item.context?.trim() ? `Context: ${item.context.trim()}` : "",
+		`Question: ${item.question}`,
+	].filter(Boolean);
+
+	if (item.options.length > 0) {
+		lines.push("Options:");
+		for (const opt of item.options) {
+			lines.push(`- ${opt.label}${opt.description ? ` (${opt.description})` : ""}`);
+		}
+	}
+
+	lines.push(`Use reply_question for #${item.workerId}. Escalate unresolved choices; never grant tentative approval.`);
+	return lines.join("\n");
+}
+
+export type CheckInVerdict =
+	| { action: "ok" }
+	| { action: "intervene"; note: string };
+
+export function parseCheckInVerdict(text: string): CheckInVerdict {
+	const cleaned = text.trim();
+	if (!cleaned || /^OK\b/i.test(cleaned)) {
+		return { action: "ok" };
+	}
+	return { action: "intervene", note: cleaned };
+}
+
+export function isPathOutsideCwd(filePath: string, cwd: string): boolean {
+	const trimmed = filePath.trim();
+	if (!trimmed) return false;
+	const resolved = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(cwd, trimmed);
+	const rel = path.relative(path.resolve(cwd), resolved);
+	return rel.startsWith("..") || path.isAbsolute(rel);
+}
+
+export function isTempPath(filePath: string, cwd?: string): boolean {
+	const trimmed = filePath.trim();
+	if (!trimmed) return false;
+	const resolved = path.isAbsolute(trimmed)
+		? path.resolve(trimmed)
+		: cwd
+			? path.resolve(cwd, trimmed)
+			: path.resolve(trimmed);
+	const tempRoots = [os.tmpdir(), "/tmp", "/private/tmp"];
+	return tempRoots.some((root) => {
+		const rel = path.relative(path.resolve(root), resolved);
+		return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+	});
+}
+
+export function normalizeBoardPath(filePath: string, cwd?: string): string {
+	const trimmed = filePath.trim();
+	if (!cwd || !path.isAbsolute(trimmed)) return trimmed;
+	const rel = path.relative(cwd, trimmed);
+	return rel && !rel.startsWith("..") ? rel : trimmed;
+}
+
+export function formatElapsed(startedAt: number, finishedAt?: number): string {
+	const secs = Math.max(0, Math.round(((finishedAt ?? Date.now()) - startedAt) / 1000));
+	if (secs < 60) return `${secs}s`;
+	const mins = Math.floor(secs / 60);
+	const rem = secs % 60;
+	return `${mins}m${rem}s`;
+}
