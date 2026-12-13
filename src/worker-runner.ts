@@ -2,6 +2,7 @@ import * as path from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
+	createCodemodeExtension,
 	DefaultResourceLoader,
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -115,10 +116,10 @@ export async function evaluateWorkerCheckIn(opts: {
 		model,
 		{
 			systemPrompt:
-				'You monitor a running background worker. Compare its recent steps and edited files against the goal. Reply with exactly "OK" if the worker is on track. Intervene with one short sentence stating the concrete issue if it is genuinely drifting, spinning, stuck, violating scope, or if a `scout` has spent 18+ steps without wrapping up a straightforward lookup.',
+				'You monitor a running background worker. Compare its recent steps and edited files against the worker task. Reply with exactly "OK" if the worker is on track. Intervene with one short sentence stating the concrete issue if it is genuinely drifting, spinning, stuck, violating scope, or if a `scout` has spent 18+ steps without wrapping up a straightforward lookup.',
 			messages: [{ role: "user", content: checkInPrompt, timestamp: Date.now() }],
 		},
-		{ reasoning: "low", maxTokens: 200 },
+		{ reasoning: "low", maxTokens: 600 },
 	);
 
 	if (reply.usage && reply.provider && reply.model) {
@@ -157,6 +158,8 @@ function describeToolActivity(toolName: string, args: unknown, cwd: string): str
 			return filePath ? `listing ${shortPath(filePath, cwd)}` : "listing files";
 		case "bash":
 			return typeof a.command === "string" ? describeBashActivity(a.command) : "running command";
+		case "codemode":
+			return "running codemode script";
 		case "team_context":
 			return "checking team status";
 		case "ask_assistant":
@@ -291,10 +294,15 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 			const agentDir = getAgentDir();
 			const teamSnapshot = board.formatTeamSnapshot(worker.id);
 
+			const extensionFactories = roleDef.tools.includes("codemode")
+				? [createCodemodeExtension({ models: false })]
+				: [];
+
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: ctx.cwd,
 				agentDir,
 				noExtensions: true,
+				extensionFactories,
 				noSkills: true,
 				noPromptTemplates: true,
 				noThemes: true,
@@ -351,7 +359,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 						toolName: event.toolName,
 						args: event.args,
 					});
-					board.recordToolStep(worker.id, describeToolActivity(event.toolName, event.args, ctx.cwd));
+					board.recordToolStep(worker.id, describeToolActivity(event.toolName, event.args, ctx.cwd), event.toolName);
 					const filePath = typeof event.args?.path === "string" ? event.args.path : undefined;
 					if (filePath && (event.toolName === "read" || event.toolName === "edit" || event.toolName === "write")) {
 						const isEdit = event.toolName === "edit" || event.toolName === "write";
@@ -371,6 +379,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 						isError: Boolean(event.isError),
 						result: event.result,
 					});
+					board.clearCurrentTool(worker.id);
 					if (worker.status === "running") {
 						board.updateActivity(worker.id, "thinking…");
 					}
@@ -394,6 +403,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 						usageTotals.cacheWrite += Number(msg.usage.cacheWrite ?? 0);
 						usageTotals.totalTokens += Number(msg.usage.totalTokens ?? 0);
 						usageTotals.cost += Number(msg.usage.cost?.total ?? 0);
+						board.recordTokenUsage(worker.id, usageTotals.totalTokens);
 						pi.appendUsage({
 							kind: "subagent",
 							provider: msg.provider,

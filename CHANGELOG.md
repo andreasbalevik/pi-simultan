@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0] - 2026-12-13
+
+- Replace framed `present_brief` boxes and verbose 3-part decision memos with an action-first, scannable output style (outcome/next action on line 1, max 5 items or compact table, tangents separated, 1 concrete next step, and concise ranked options with 1-line trade-offs in choice dialogs).
+- Keep the coordinator `systemPrompt` byte-stable across turns by removing dynamic `## Live Team State` mutations (preserving the provider KV prefix cache), and spill oversized worker handoff summaries (>5 KB) to a temp file with an inline excerpt + path.
+- Enable Pi's `codemode` sandbox tool for `scout` workers so multi-file/multi-repo recon runs in batched scripts instead of 20+ sequential `bash` calls.
+- Add three lightweight `pi-subagents`-inspired safeguards:
+  - Per-tool hang detection (`currentToolStartedAt > 90s`) with live tool elapsed badge (`>=30s`) in the worker bar.
+  - Direct-steer cadence check-in: tactical drift steers the worker directly without waking the coordinator, escalating to the coordinator on outside edits, hanging tools, or stalemate (after 2 direct steers).
+  - Live compact token counter (`142k tok`, `1.4M tok`) in the worker bar.
+- Fix four log-verified bugs:
+  - Raise silent check-in evaluator `maxTokens` from 200 to 600 so `reasoning: "low"` does not truncate intervention notes mid-sentence.
+  - Evaluate check-ins against each worker's own `worker.task` instead of the goal's initial `objective` (eliminating false alarms on follow-up workers).
+  - Mark `Esc`-deferred dialogs as manually deferred so they stay quiet across subsequent turns until explicitly opened via `Ctrl+Q` / `/q`.
+  - Swap worker bar icon from `🛠` to `🔧` so terminal glyph width no longer swallows the space before `worker`.
+
 ## [0.4.1] - 2026-12-13
 
 - Keep fast read-only file tools (`read`, `grep`, `find`, `ls`) active for the coordinator when Simultan is ON so quick 1–2 file lookups and fact-checks happen immediately without spawning a scout, while shell commands and edits remain delegated.

@@ -30,6 +30,7 @@ export interface PendingQuestionDialog {
 	why?: string;
 	recommendation?: string;
 	options: DialogOption[];
+	deferred?: boolean;
 	createdAt: number;
 	resolve: (answer: string) => void;
 }
@@ -42,6 +43,7 @@ export interface PendingDecisionDialog {
 	why: string;
 	options: DialogOption[];
 	recommendation: string;
+	deferred?: boolean;
 	createdAt: number;
 	resolve: (answer: string) => void;
 }
@@ -61,6 +63,7 @@ export interface PendingGoDialog {
 	findings: string[];
 	pushback?: string;
 	proposedSteps: ProposedStep[];
+	deferred?: boolean;
 	createdAt: number;
 	resolve: (choice: GoDecision) => void;
 }
@@ -105,6 +108,10 @@ export interface WorkerRecord {
 	status: WorkerStatus;
 	activity: string;
 	toolCount: number;
+	currentTool?: string;
+	currentToolStartedAt?: number;
+	totalTokens?: number;
+	directSteerCount?: number;
 	recentSteps: string[];
 	outsideEditPaths: Set<string>;
 	checkInCount: number;
@@ -284,15 +291,34 @@ export class TeamBoard {
 		this.emit();
 	}
 
-	recordToolStep(workerId: number, activity: string): void {
+	recordToolStep(workerId: number, activity: string, toolName?: string, now = Date.now()): void {
 		const w = this.workers.get(workerId);
 		if (!w || (w.status !== "running" && w.status !== "waiting")) return;
 		w.toolCount += 1;
 		w.activity = activity;
+		if (toolName) {
+			w.currentTool = toolName;
+			w.currentToolStartedAt = now;
+		}
 		w.recentSteps.push(activity);
 		if (w.recentSteps.length > 8) {
 			w.recentSteps.shift();
 		}
+		this.emit();
+	}
+
+	clearCurrentTool(workerId: number): void {
+		const w = this.workers.get(workerId);
+		if (!w || (w.currentTool === undefined && w.currentToolStartedAt === undefined)) return;
+		w.currentTool = undefined;
+		w.currentToolStartedAt = undefined;
+		this.emit();
+	}
+
+	recordTokenUsage(workerId: number, totalTokens: number): void {
+		const w = this.workers.get(workerId);
+		if (!w) return;
+		w.totalTokens = totalTokens;
 		this.emit();
 	}
 
@@ -364,6 +390,8 @@ export class TeamBoard {
 		if (!w) return;
 		w.status = status;
 		w.finishedAt = Date.now();
+		w.currentTool = undefined;
+		w.currentToolStartedAt = undefined;
 		if (status === "done") {
 			w.summary = detail;
 			w.activity = "done";
@@ -581,14 +609,20 @@ export class TeamBoard {
 		return this.dialogQueue[0];
 	}
 
+	/** Returns the next dialog that has not been manually deferred by Esc. */
+	peekAutoDialog(): PendingDialog | undefined {
+		return this.dialogQueue.find((d) => !d.deferred);
+	}
+
 	pendingDialogCount(): number {
 		return this.dialogQueue.length;
 	}
 
 	deferDialog(dialogId: string): void {
 		const idx = this.dialogQueue.findIndex((d) => d.id === dialogId);
-		if (idx < 0 || this.dialogQueue.length <= 1) return;
+		if (idx < 0) return;
 		const [item] = this.dialogQueue.splice(idx, 1);
+		item.deferred = true;
 		this.dialogQueue.push(item);
 		this.emit();
 	}
@@ -779,8 +813,45 @@ export function parseQuickShortcut(rawText: string, board: TeamBoard): ShortcutC
 	return null;
 }
 
+export const HANDOFF_INLINE_MAX_CHARS = 5_000;
+const HANDOFF_EXCERPT_CHARS = 3_000;
+
+function formatWorkerSummaryForHandoff(
+	goalId: number,
+	worker: WorkerRecord,
+	spillDir?: string,
+): string {
+	const summary = worker.summary ?? "";
+	if (summary.length <= HANDOFF_INLINE_MAX_CHARS) return summary;
+
+	// Spill oversized worker reports to disk (decompress-to-file) so coordinator context stays lean.
+	let savedPath: string | null = null;
+	try {
+		const dir = spillDir ?? os.tmpdir();
+		fs.mkdirSync(dir, { recursive: true });
+		const filePath = path.join(dir, `simultan-handoff-g${goalId}-w${worker.id}-${Date.now()}.md`);
+		fs.writeFileSync(filePath, summary, { encoding: "utf8", mode: 0o600 });
+		savedPath = filePath;
+	} catch {
+		savedPath = null;
+	}
+
+	const rawSlice = summary.slice(0, HANDOFF_EXCERPT_CHARS);
+	const cutAt = rawSlice.lastIndexOf("\n");
+	const excerpt = (cutAt > HANDOFF_EXCERPT_CHARS * 0.6 ? rawSlice.slice(0, cutAt) : rawSlice).trimEnd();
+	const tail = savedPath
+		? `… (truncated from ${summary.length} chars; full report saved to ${savedPath} — use \`read\` if needed)`
+		: `… (truncated from ${summary.length} chars)`;
+	return `${excerpt}\n\n${tail}`;
+}
+
 /** Formats completed worker results for a goal so the coordinator can act with full context. */
-export function formatGoalHandoff(goal: GoalRecord, workers: WorkerRecord[], board: TeamBoard): string {
+export function formatGoalHandoff(
+	goal: GoalRecord,
+	workers: WorkerRecord[],
+	board: TeamBoard,
+	opts?: { spillDir?: string },
+): string {
 	const lines: string[] = [
 		`[Simultan handoff] Goal ${goal.id} ("${goal.title}") — phase: ${phaseLabel(goal.phase)}`,
 		`Original objective: ${goal.objective}`,
@@ -793,7 +864,7 @@ export function formatGoalHandoff(goal: GoalRecord, workers: WorkerRecord[], boa
 		if (w.status === "error") {
 			lines.push(`Error: ${w.error ?? "Unknown error"}`);
 		} else if (w.summary) {
-			lines.push(w.summary);
+			lines.push(formatWorkerSummaryForHandoff(goal.id, w, opts?.spillDir));
 		} else {
 			lines.push(`Status: ${w.status}`);
 		}
@@ -805,6 +876,15 @@ export function formatGoalHandoff(goal: GoalRecord, workers: WorkerRecord[], boa
 		lines.push("### Decisions for this goal");
 		for (const d of decisions) {
 			lines.push(`- ${d.author === "director" ? "Director" : "Assistant"}: ${d.question} → ${d.answer}`);
+		}
+		lines.push("");
+	}
+
+	const stillActive = board.activeWorkers();
+	if (stillActive.length > 0) {
+		lines.push("### Still running");
+		for (const w of stillActive) {
+			lines.push(`- #${w.id} [${w.role}] (Goal ${w.goalId}) "${w.title}" (${workerStatusLabel(w, board)})`);
 		}
 	}
 
@@ -872,9 +952,11 @@ export const CHECKIN_COOLDOWN_MS = 90_000;
 export const CHECKIN_MIN_STEPS = 18;
 export const CHECKIN_STEP_INTERVAL = 10;
 export const CHECKIN_RUNTIME_MS = 180_000;
+export const CHECKIN_TOOL_STUCK_MS = 90_000;
 export const CHECKIN_MAX_PER_WORKER = 3;
+export const CHECKIN_STALEMATE_LIMIT = 2;
 
-/** Detects when a running worker likely needs a quick assistant check-in to prevent drift or spinning. */
+/** Detects when a running worker likely needs a quick check-in to prevent drift, hangs, or spinning. */
 export function detectCheckInReason(worker: WorkerRecord, now = Date.now()): string | null {
 	if (worker.status !== "running") return null;
 	if (worker.checkInCount >= CHECKIN_MAX_PER_WORKER) return null;
@@ -885,6 +967,15 @@ export function detectCheckInReason(worker: WorkerRecord, now = Date.now()): str
 	if (worker.outsideEditPaths.size > 0) {
 		const paths = Array.from(worker.outsideEditPaths).slice(0, 3).join(", ");
 		return `Edited file outside project (${paths})`;
+	}
+
+	if (
+		worker.currentToolStartedAt !== undefined &&
+		worker.currentTool !== "ask_assistant" &&
+		now - worker.currentToolStartedAt >= CHECKIN_TOOL_STUCK_MS
+	) {
+		const toolLabel = worker.currentTool || "tool";
+		return `Tool "${toolLabel}" running for ${formatElapsed(worker.currentToolStartedAt, now)} without returning`;
 	}
 
 	if (
@@ -901,6 +992,24 @@ export function detectCheckInReason(worker: WorkerRecord, now = Date.now()): str
 	return null;
 }
 
+/**
+ * Tactical step/runtime drift can be steered directly to the worker without waking the coordinator,
+ * up to CHECKIN_STALEMATE_LIMIT times. Boundary edits, hanging tools, and stalemates escalate.
+ */
+export function shouldDirectSteerCheckIn(worker: WorkerRecord, reason: string): boolean {
+	if (reason.startsWith("Edited file outside project") || reason.startsWith('Tool "')) {
+		return false;
+	}
+	return (worker.directSteerCount ?? 0) < CHECKIN_STALEMATE_LIMIT;
+}
+
+export function formatCompactTokens(tokens: number): string {
+	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+	if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
+	if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+	return String(tokens);
+}
+
 export function formatWorkerCheckIn(
 	worker: WorkerRecord,
 	goal: GoalRecord | undefined,
@@ -914,14 +1023,15 @@ export function formatWorkerCheckIn(
 
 	return [
 		`[Simultan check-in] Worker #${worker.id} [${worker.role}] "${worker.title}" (Goal ${worker.goalId})`,
-		goal ? `Original objective: ${goal.objective}` : `Task: ${worker.task}`,
+		goal ? `Goal: ${goal.title}` : "",
+		`Worker task: ${worker.task}`,
 		`Check-in reason: ${reason}`,
 		evaluatorNote ? `Evaluator note: ${evaluatorNote}` : "",
 		`Status: ${formatElapsed(worker.startedAt)} · ${worker.toolCount} steps · edited files: ${files}`,
 		"Recent steps:",
 		steps,
 		"",
-		"If drifting, steer the worker back to the goal. Stop only if genuinely stuck.",
+		"If drifting, steer the worker back to its task. Stop only if genuinely stuck.",
 	].filter((line, idx, arr) => line !== "" || (idx > 0 && arr[idx - 1] !== "")).join("\n");
 }
 

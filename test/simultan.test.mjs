@@ -5,21 +5,26 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import { buildCoordinatorTools, defaultConfig, loadSimultanConfig, parseModelSpec } from "../src/config.ts";
+import { buildCoordinatorTools, defaultConfig, loadSimultanConfig, parseModelSpec, ROLE_DEFINITIONS } from "../src/config.ts";
 import { SessionLogger } from "../src/logger.ts";
 import {
 	CHECKIN_COOLDOWN_MS,
 	CHECKIN_MIN_STEPS,
 	CHECKIN_RUNTIME_MS,
+	CHECKIN_STALEMATE_LIMIT,
+	CHECKIN_TOOL_STUCK_MS,
 	describeBashActivity,
 	detectCheckInReason,
 	diffGitDirtyFiles,
+	formatCompactTokens,
 	formatGoalHandoff,
 	formatWorkerCheckIn,
+	HANDOFF_INLINE_MAX_CHARS,
 	isTempPath,
 	parseCheckInVerdict,
 	parseGitStatusPorcelain,
 	parseQuickShortcut,
+	shouldDirectSteerCheckIn,
 	snapshotGitDirtyFiles,
 	TeamBoard,
 	workerStatusLabel,
@@ -64,15 +69,18 @@ describe("config", () => {
 		assert.deepEqual(parseModelSpec("gpt-5"), { id: "gpt-5" });
 	});
 
-	it("keeps fast read-only tools for the coordinator and excludes bash/edit/write", () => {
+	it("keeps fast read-only tools for the coordinator and excludes bash/edit/write/present_brief", () => {
 		const tools = buildCoordinatorTools(["read", "bash", "edit", "write", "grep", "find", "ls", "web_search"]);
 		assert.deepEqual(tools.slice(0, 4), ["read", "grep", "find", "ls"]);
 		assert.ok(tools.includes("dispatch_worker"));
 		assert.ok(tools.includes("request_decision"));
+		assert.equal(tools.includes("present_brief"), false);
 		assert.equal(tools.includes("bash"), false);
 		assert.equal(tools.includes("edit"), false);
 		assert.equal(tools.includes("write"), false);
 		assert.equal(tools.includes("web_search"), false);
+		assert.ok(ROLE_DEFINITIONS.scout.tools.includes("codemode"));
+		assert.equal(ROLE_DEFINITIONS.worker.icon, "🔧");
 	});
 });
 
@@ -204,6 +212,12 @@ describe("TeamBoard", () => {
 
 		board.deferDialog(q.id);
 		assert.equal(board.peekDialog()?.id, go.id);
+		assert.equal(board.peekAutoDialog()?.id, go.id);
+
+		// Deferring the last non-deferred dialog keeps it out of auto-popup until Ctrl+Q
+		board.deferDialog(go.id);
+		assert.equal(board.peekAutoDialog(), undefined);
+		assert.equal(board.peekDialog()?.id, q.id);
 
 		const resolvedGo = board.resolveGo(go.id, { action: "run", withGoalCheck: true });
 		assert.ok(resolvedGo);
@@ -321,7 +335,14 @@ describe("TeamBoard", () => {
 
 		const checkInMsg = formatWorkerCheckIn(w, g, "Many tool steps", "Spinning on lint errors.");
 		assert.match(checkInMsg, /\[Simultan check-in\]/);
+		assert.match(checkInMsg, /Worker task: build/);
 		assert.match(checkInMsg, /Evaluator note: Spinning on lint errors\./);
+
+		// Follow-up worker under same goal gets evaluated against its own task, not the stale initial objective
+		const followUp = board.addWorker({ goalId: g.id, role: "worker", title: "Amend", task: "Amend commits only" });
+		const followUpMsg = formatWorkerCheckIn(followUp, g, "Many tool steps");
+		assert.match(followUpMsg, /Worker task: Amend commits only/);
+		assert.doesNotMatch(followUpMsg, /Keep it simple/);
 	});
 
 	it("triages worker questions through assistant before escalating to director dialog", () => {
@@ -557,6 +578,59 @@ describe("TeamBoard", () => {
 		const after = snapshotGitDirtyFiles(workspace);
 		const diff = diffGitDirtyFiles(before, after).sort();
 		assert.deepEqual(diff, ["site-a/a.txt", "site-a/created-via-bash.html"]);
+	});
+
+	it("spills oversized worker summaries to a file during goal handoff while keeping short summaries inline", () => {
+		const spillDir = fs.mkdtempSync(path.join(os.tmpdir(), "simultan-spill-"));
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Spacing audit",
+			objective: "Audit spacing",
+			phase: "explore",
+			needsGoalCheck: false,
+		});
+		const w = board.addWorker({ goalId: g.id, role: "worker", title: "Audit", task: "audit" });
+		const huge = Array.from({ length: 200 }, (_, i) => `Row ${i + 1}: h1 mb-6 (${"x".repeat(30)})`).join("\n");
+		assert.ok(huge.length > HANDOFF_INLINE_MAX_CHARS);
+		board.finishWorker(w.id, "done", huge);
+
+		const handoff = formatGoalHandoff(g, [w], board, { spillDir });
+		assert.ok(handoff.length < huge.length);
+		const match = handoff.match(/full report saved to ([^\s)]+)/);
+		assert.ok(match, "handoff should reference the spilled report path");
+		assert.equal(fs.readFileSync(match[1], "utf8"), huge);
+	});
+
+	it("detects hanging tools, gates direct check-in steers with stalemate limit, and formats live tokens", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({ title: "Media", objective: "Audit", phase: "explore", needsGoalCheck: false });
+		const w = board.addWorker({ goalId: g.id, role: "worker", title: "Audit", task: "audit" });
+		const t0 = w.startedAt;
+
+		// Single hanging bash tool triggers check-in after CHECKIN_TOOL_STUCK_MS
+		board.recordToolStep(w.id, "running: node audit.mjs", "bash", t0 + 1_000);
+		assert.equal(detectCheckInReason(w, t0 + 1_000 + CHECKIN_TOOL_STUCK_MS - 1_000), null);
+		const stuckReason = detectCheckInReason(w, t0 + 1_000 + CHECKIN_TOOL_STUCK_MS);
+		assert.match(stuckReason ?? "", /Tool "bash" running for 1m30s/);
+
+		// Hanging tools & outside edits escalate to coordinator rather than direct-steering
+		assert.equal(shouldDirectSteerCheckIn(w, stuckReason ?? ""), false);
+		assert.equal(shouldDirectSteerCheckIn(w, "Edited file outside project (/etc/hosts)"), false);
+
+		// Clearing tool resets stuck check; tactical drift direct-steers up to stalemate limit
+		board.clearCurrentTool(w.id);
+		assert.equal(detectCheckInReason(w, t0 + 1_000 + CHECKIN_TOOL_STUCK_MS), null);
+		assert.equal(shouldDirectSteerCheckIn(w, "Many tool steps (18 steps) without finishing"), true);
+		w.directSteerCount = CHECKIN_STALEMATE_LIMIT;
+		assert.equal(shouldDirectSteerCheckIn(w, "Many tool steps (28 steps) without finishing"), false);
+
+		// Live token tracking + compact formatting
+		board.recordTokenUsage(w.id, 142_500);
+		assert.equal(w.totalTokens, 142_500);
+		assert.equal(formatCompactTokens(850), "850");
+		assert.equal(formatCompactTokens(1_460), "1.5k");
+		assert.equal(formatCompactTokens(142_500), "143k");
+		assert.equal(formatCompactTokens(4_627_894), "4.6M");
 	});
 });
 
