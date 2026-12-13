@@ -115,7 +115,7 @@ export async function evaluateWorkerCheckIn(opts: {
 		model,
 		{
 			systemPrompt:
-				'You monitor a running background worker. Compare its recent steps and edited files against the goal. Reply with exactly "OK" if the worker is on track. Only if it is genuinely drifting, spinning, stuck, or violating scope, reply with one short sentence stating the concrete issue.',
+				'You monitor a running background worker. Compare its recent steps and edited files against the goal. Reply with exactly "OK" if the worker is on track. Intervene with one short sentence stating the concrete issue if it is genuinely drifting, spinning, stuck, violating scope, or if a `scout` has spent 18+ steps without wrapping up a straightforward lookup.',
 			messages: [{ role: "user", content: checkInPrompt, timestamp: Date.now() }],
 		},
 		{ reasoning: "low", maxTokens: 200 },

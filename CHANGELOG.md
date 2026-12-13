@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.1] - 2026-12-13
+
+- Keep fast read-only file tools (`read`, `grep`, `find`, `ls`) active for the coordinator when Simultan is ON so quick 1–2 file lookups and fact-checks happen immediately without spawning a scout, while shell commands and edits remain delegated.
+- Tighten `scout` efficiency: prefer `read`/`grep`/`find`/`ls` over `bash` loops (target <15 steps) and instruct the silent check-in evaluator to intervene if a `scout` runs 18+ steps without wrapping up a straightforward lookup.
+
 ## [0.4.0] - 2026-12-13
 
 - Unify all director decisions behind one 3-part 1-minute format (`why` → `options` with upside/downside → `recommendation`) via new `request_decision` tool and upgraded `reply_question(escalate)` — no more duplicate chat + dialog prompts or flat bullet walls.

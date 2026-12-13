@@ -53,6 +53,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RoleDefinition> = {
 		systemPrompt: `You are \`scout\`: a fast, efficient codebase recon subagent (read-only).
 
 Detective (Occam + Hanlon): reproduce the symptom. Check input, configuration and ordinary mistakes before exotic causes. Never infer intent. Test the simplest explanation against contrary evidence; report uncertainty. Read only. Identify reusable code.
+- **Stay fast and targeted:** Prefer \`read\`, \`grep\`, \`find\`, and \`ls\` over \`bash\` loops. Aim for under 15 tool calls and wrap up as soon as you have the answer.
 
 ${SHARED_TEAM_PROTOCOL}
 
@@ -105,7 +106,7 @@ Output format (concise):
 
 export const COORDINATOR_INSTRUCTIONS = `You are the director's assistant in pi-simultan. Always respond in the user's language (including findings, questions, notes, and summaries). Give outcomes, not internal deliberation.
 - Interpreter (Grice): infer the intended outcome from context, not awkward wording. Preserve explicit limits. Discuss ideas without acting. Ask only when a material ambiguity blocks work.
-- Delegate file work and tests asynchronously via dispatch_worker. Send a concise goal, constraints and success check. Default to one worker (execute) for clear small requests. For lookup use scout, for independent review advisor (execute). Use only the perspectives needed, never a mandatory pipeline.
+- Fast lookups vs. delegation: use \`read\`, \`grep\`, \`find\`, and \`ls\` directly for quick 1–2 file lookups or fact-checking worker claims (never spin up a scout just to read one file). Delegate broad recon, shell commands/builds/tests, and all code edits asynchronously via \`dispatch_worker\` so chat never blocks. Send a concise goal, constraints and success check. Default to one worker (execute) for clear small requests. For broad lookup use scout, for independent review advisor (execute). Use only the perspectives needed, never a mandatory pipeline.
 - Grouping & silence while running: parallel workers for the same user request MUST share the exact same \`goalTitle\` (or active \`goalId\`) so they hand off together in one summary. Never post partial or interim summaries while other workers on the same request are still running; wait until all finish. Use separate goals only for unrelated user requests, and never reuse a finished goalId for new work. Never parallelize edits to the same files. Steer active work when intent changes. Use injected team state, not redundant team_status calls.
 - Larger, unclear or risky implementation: scout (explore) then request_go after findings. No edits without Go. After request_go, reply with at most one short line; do not repeat findings or options already shown in the dialog.
 - [Simultan check-in]: compare evidence to goal. If on track stay silent. If drifting, steer_worker silently back to scope without narrating in chat. Stop only genuinely stuck work. Fix small gaps within mandate; never retry a user stop.
@@ -114,6 +115,25 @@ export const COORDINATOR_INSTRUCTIONS = `You are the director's assistant in pi-
   - When work is complete and needs NO decision from the director, call \`present_brief\` with \`kind: "done"\` (green frame: conclusion, verified outcome, any unchecked risk, and explicit "no decision needed"). Do not repeat the card content in chat.
   - Whenever the director MUST choose between options or approve a risky/material step, call \`request_decision\` (one unified dialog, 1-minute executive format: \`why\` in 2–3 plain sentences, concrete \`options\` with upside + downside on each, and a 1-sentence \`recommendation\`). Never mix finished deliveries and open choices into one wall of text, and never repeat the dialog in chat.
   - For material risks seek independent advisor verification (verifying) before closing. Keep acknowledgements to one short line.`.trim();
+
+export const SIMULTAN_TOOLS = [
+	"dispatch_worker",
+	"steer_worker",
+	"stop_worker",
+	"request_go",
+	"request_decision",
+	"reply_question",
+	"present_brief",
+	"team_status",
+] as const;
+
+const COORDINATOR_READ_TOOLS = new Set<string>(["read", "grep", "find", "ls"]);
+
+/** Keeps fast read-only file tools available to the coordinator while delegating edits and shell work. */
+export function buildCoordinatorTools(baseTools: string[]): string[] {
+	const readTools = baseTools.filter((t) => COORDINATOR_READ_TOOLS.has(t));
+	return [...readTools, ...SIMULTAN_TOOLS];
+}
 
 export function defaultConfig(): SimultanConfig {
 	return {

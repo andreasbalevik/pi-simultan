@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import { defaultConfig, loadSimultanConfig, parseModelSpec } from "../src/config.ts";
+import { buildCoordinatorTools, defaultConfig, loadSimultanConfig, parseModelSpec } from "../src/config.ts";
 import { SessionLogger } from "../src/logger.ts";
 import {
 	CHECKIN_COOLDOWN_MS,
@@ -62,6 +62,17 @@ describe("config", () => {
 			id: "azure:gpt-6.1-terra",
 		});
 		assert.deepEqual(parseModelSpec("gpt-5"), { id: "gpt-5" });
+	});
+
+	it("keeps fast read-only tools for the coordinator and excludes bash/edit/write", () => {
+		const tools = buildCoordinatorTools(["read", "bash", "edit", "write", "grep", "find", "ls", "web_search"]);
+		assert.deepEqual(tools.slice(0, 4), ["read", "grep", "find", "ls"]);
+		assert.ok(tools.includes("dispatch_worker"));
+		assert.ok(tools.includes("request_decision"));
+		assert.equal(tools.includes("bash"), false);
+		assert.equal(tools.includes("edit"), false);
+		assert.equal(tools.includes("write"), false);
+		assert.equal(tools.includes("web_search"), false);
 	});
 });
 

@@ -13,10 +13,12 @@ import {
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
+	buildCoordinatorTools,
 	COORDINATOR_INSTRUCTIONS,
 	loadSimultanConfig,
 	ROLE_DEFINITIONS,
 	type RoleName,
+	SIMULTAN_TOOLS,
 	type SimultanConfig,
 } from "./src/config.ts";
 import { showSimultanDialog } from "./src/dialog.ts";
@@ -48,16 +50,6 @@ const WIDGET_KEY = "simultan-workers";
 const CARD_ENTRY_TYPE = "simultan-card";
 const MODE_ENTRY_TYPE = "simultan-mode";
 
-const SIMULTAN_TOOLS = [
-	"dispatch_worker",
-	"steer_worker",
-	"stop_worker",
-	"request_go",
-	"request_decision",
-	"reply_question",
-	"present_brief",
-	"team_status",
-] as const;
 const SIMULTAN_TOOL_SET = new Set<string>(SIMULTAN_TOOLS);
 
 interface CardEntryData {
@@ -132,7 +124,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			if (!toolsBeforeSimultan) {
 				toolsBeforeSimultan = current.filter((t) => !SIMULTAN_TOOL_SET.has(t));
 			}
-			pi.setActiveTools([...SIMULTAN_TOOLS]);
+			pi.setActiveTools(buildCoordinatorTools(toolsBeforeSimultan));
 			return;
 		}
 
