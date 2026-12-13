@@ -20,6 +20,7 @@ import {
 import type { LogFn } from "./logger.ts";
 import {
 	type CheckInVerdict,
+	describeBashActivity,
 	type DialogOption,
 	type GoalPhase,
 	parseCheckInVerdict,
@@ -153,7 +154,7 @@ function describeToolActivity(toolName: string, args: unknown, cwd: string): str
 		case "ls":
 			return filePath ? `listing ${shortPath(filePath, cwd)}` : "listing files";
 		case "bash":
-			return typeof a.command === "string" ? `running: ${truncate(a.command, 32)}` : "running command";
+			return typeof a.command === "string" ? describeBashActivity(a.command) : "running command";
 		case "team_context":
 			return "checking team status";
 		case "ask_assistant":

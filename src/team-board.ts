@@ -127,16 +127,30 @@ export class TeamBoard {
 		phase: GoalPhase;
 		needsGoalCheck: boolean;
 	}): GoalRecord {
+		const reuseIfCompatible = (existing: GoalRecord | undefined, allowDone: boolean): GoalRecord | null => {
+			if (!existing) return null;
+			if (!allowDone && existing.phase === "done") return null;
+			const activeSameGoal = this.activeWorkersForGoal(existing.id);
+			const hasConflictingPhase = activeSameGoal.some((w) => w.phase !== input.phase);
+			if (hasConflictingPhase) return null;
+			if (existing.phase === "done") existing.phase = input.phase;
+			if (input.needsGoalCheck) existing.needsGoalCheck = true;
+			this.emit();
+			return existing;
+		};
+
 		if (input.goalId !== undefined) {
-			const existing = this.goals.get(input.goalId);
-			if (existing) {
-				const activeSameGoal = this.activeWorkersForGoal(existing.id);
-				const hasConflictingPhase = activeSameGoal.some((w) => w.phase !== input.phase);
-				if (!hasConflictingPhase) {
-					if (existing.phase === "done") existing.phase = input.phase;
-					if (input.needsGoalCheck) existing.needsGoalCheck = true;
-					this.emit();
-					return existing;
+			const reused = reuseIfCompatible(this.goals.get(input.goalId), true);
+			if (reused) return reused;
+		}
+
+		// Group parallel workers dispatched with the same active goalTitle under one goal so they hand off together.
+		const normalizedTitle = input.title.trim().toLowerCase();
+		if (normalizedTitle) {
+			for (const existing of this.goals.values()) {
+				if (existing.title.trim().toLowerCase() === normalizedTitle) {
+					const reused = reuseIfCompatible(existing, false);
+					if (reused) return reused;
 				}
 			}
 		}
@@ -724,6 +738,25 @@ export function truncate(text: string, maxLen: number): string {
 	const single = text.replace(/\s+/g, " ").trim();
 	if (single.length <= maxLen) return single;
 	return `${single.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+/**
+ * Formats a bash command for recentSteps/check-in evaluation without losing the actual command
+ * behind a leading `cd /long/path && ...` prefix. Bare `cd` commands remain visible as bare `cd`.
+ */
+export function describeBashActivity(command: string): string {
+	const single = command.replace(/\s+/g, " ").trim();
+	if (!single) return "running command";
+	const cdPrefix = single.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)\s*(.+)$/);
+	if (cdPrefix) {
+		const dir = cdPrefix[1] ?? cdPrefix[2] ?? cdPrefix[3] ?? "";
+		const rest = cdPrefix[4]?.trim() ?? "";
+		const shortDir = path.basename(dir.replace(/\/+$/, "")) || dir;
+		if (rest) {
+			return `running [${shortDir}]: ${truncate(rest, 140)}`;
+		}
+	}
+	return `running: ${truncate(single, 140)}`;
 }
 
 export const CHECKIN_COOLDOWN_MS = 90_000;

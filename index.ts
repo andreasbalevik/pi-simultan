@@ -3,7 +3,14 @@ import {
 	type ExtensionContext,
 	getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+	Box,
+	type Component,
+	Text,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
 	COORDINATOR_INSTRUCTIONS,
@@ -47,18 +54,65 @@ const SIMULTAN_TOOLS = [
 	"stop_worker",
 	"request_go",
 	"reply_question",
+	"present_brief",
 	"team_status",
 ] as const;
 const SIMULTAN_TOOL_SET = new Set<string>(SIMULTAN_TOOLS);
 
 interface CardEntryData {
-	kind: "spawn" | "steer" | "decision" | "error" | "stopped";
+	kind: "spawn" | "steer" | "decision" | "delivery" | "action_needed" | "error" | "stopped";
 	goalId: number;
 	workerId?: number;
 	role?: RoleName;
 	title: string;
 	body: string;
 	timestamp: number;
+}
+
+/** Renders a full-width colored Unicode frame (green for deliveries, blue for decisions). */
+function createFramedCard(
+	title: string,
+	body: string,
+	borderToken: "success" | "border",
+	bgToken: "toolSuccessBg" | "selectedBg",
+	theme: ExtensionContext["ui"]["theme"],
+): Component {
+	return {
+		render(width: number) {
+			const boxW = Math.max(28, width);
+			const innerW = boxW - 4; // "│ " + content + " │"
+			const bg = (s: string) => theme.bg(bgToken, s);
+			const bdr = (s: string) => theme.fg(borderToken, s);
+
+			const label = truncateToWidth(` ${title} `, Math.max(6, boxW - 6));
+			const labelW = visibleWidth(label);
+			const rightRule = Math.max(1, boxW - 3 - labelW);
+			const top = bg(`${bdr("╭─")}${bdr(label)}${bdr(`${"─".repeat(rightRule)}╮`)}`);
+			const bottom = bg(bdr(`╰${"─".repeat(boxW - 2)}╯`));
+
+			const rawLines = body.split("\n");
+			const wrapped: string[] = [];
+			for (const raw of rawLines) {
+				if (raw.trim() === "") {
+					wrapped.push("");
+					continue;
+				}
+				const parts = wrapTextWithAnsi(raw, innerW);
+				for (const part of parts) {
+					wrapped.push(part);
+				}
+			}
+
+			const rows = wrapped.map((line) => {
+				const clipped = truncateToWidth(line, innerW);
+				const pad = " ".repeat(Math.max(0, innerW - visibleWidth(clipped)));
+				return bg(`${bdr("│")} ${theme.fg("text", clipped)}${pad} ${bdr("│")}`);
+			});
+
+			return [top, ...rows, bottom];
+		},
+		invalidate() {},
+	};
 }
 
 export default function simultanExtension(pi: ExtensionAPI) {
@@ -544,7 +598,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				}),
 			),
 			goalId: Type.Optional(Type.Number({ description: "Attach to an existing active (not done) Goal ID if part of an ongoing goal" })),
-			goalTitle: Type.Optional(Type.String({ description: "Goal title if creating a new multi-step goal" })),
+			goalTitle: Type.Optional(
+				Type.String({
+					description: "Shared goal title — use the exact same goalTitle across parallel workers for one request so they hand off together",
+				}),
+			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			lastCtx = ctx;
@@ -825,10 +883,83 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				return new Text(expanded ? `Assistant → #${d.workerId}: ${d.answer}` : "", 0, 0);
 			}
 			if (d?.action === "escalate") {
-				return new Text(theme.fg("warning", `#${d.workerId} needs your choice · Ctrl+Q`), 0, 0);
+				return new Text(theme.fg("border", `◆ #${d.workerId} needs your choice · Ctrl+Q`), 0, 0);
 			}
 			const first = result.content[0];
 			return new Text(theme.fg("error", first?.type === "text" ? first.text : "Reply was not sent."), 0, 0);
+		},
+	});
+
+	pi.registerTool({
+		name: "present_brief",
+		label: "Present Brief",
+		description:
+			"Present a framed pyramid-principle card in chat: use kind='done' (green frame) for a completed delivery with no open choices, or kind='decision' (blue frame) whenever the director must decide between options.",
+		defaultActive: false,
+		parameters: Type.Object({
+			kind: Type.String({
+				enum: ["done", "decision"],
+				description: "done = green delivery frame (finished, no decision needed); decision = blue decision frame (requires director choice)",
+			}),
+			title: Type.String({ description: "Short, clear headline in the user's language" }),
+			summary: Type.String({ description: "1–2 concise sentences: essence/outcome (done) or what/why (decision)" }),
+			items: Type.Optional(
+				Type.Array(Type.String(), {
+					description: "Short bullets: verified outcomes/files (done) or concrete options A/B/… (decision)",
+				}),
+			),
+			footer: Type.Optional(
+				Type.String({
+					description: "1 short line: explicit 'no decision needed' / unchecked risk (done) or clear recommendation (decision)",
+				}),
+			),
+			goalId: Type.Optional(Type.Number({ description: "Optional related Goal ID" })),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			lastCtx = ctx;
+			const kind = params.kind === "decision" ? "action_needed" : "delivery";
+			const lines: string[] = [params.summary.trim()];
+			if (params.items && params.items.length > 0) {
+				lines.push("");
+				for (const item of params.items) {
+					const clean = item.trim();
+					if (clean) lines.push(`• ${clean}`);
+				}
+			}
+			if (params.footer?.trim()) {
+				lines.push("");
+				lines.push(params.footer.trim());
+			}
+			const body = lines.join("\n").trim();
+
+			appendCard({
+				kind,
+				goalId: params.goalId ?? 0,
+				title: params.title.trim(),
+				body,
+			});
+			logger.log("brief_presented", {
+				kind: params.kind,
+				goalId: params.goalId ?? 0,
+				title: params.title.trim(),
+				body,
+			});
+
+			return {
+				content: [
+					{
+						type: "text",
+						text: "Framed brief displayed to the director. Do not repeat its contents in chat.",
+					},
+				],
+				details: { kind: params.kind },
+			};
+		},
+		renderCall() {
+			return new Text("", 0, 0);
+		},
+		renderResult() {
+			return new Text("", 0, 0);
 		},
 	});
 
@@ -859,10 +990,17 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	// Render compact cards in chat for decisions, steers, and errors
+	// Render compact cards in chat for deliveries (green), decisions needed (blue), steers, and errors
 	pi.registerEntryRenderer<CardEntryData>(CARD_ENTRY_TYPE, (entry, { expanded }, theme) => {
 		const data = entry.data;
 		if (!data) return new Text("", 0, 0);
+
+		if (data.kind === "delivery") {
+			return createFramedCard(`✓ ${data.title}`, data.body, "success", "toolSuccessBg", theme);
+		}
+		if (data.kind === "action_needed") {
+			return createFramedCard(`◆ ${data.title}`, data.body, "border", "selectedBg", theme);
+		}
 
 		const icon = data.role ? `${ROLE_DEFINITIONS[data.role]?.icon ?? ""} ${data.role} ` : "";
 		const box = new Box(1, 0, (text) => theme.bg("customMessageBg", text));

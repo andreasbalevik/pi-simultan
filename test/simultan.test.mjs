@@ -9,6 +9,7 @@ import { SessionLogger } from "../src/logger.ts";
 import {
 	CHECKIN_COOLDOWN_MS,
 	CHECKIN_RUNTIME_MS,
+	describeBashActivity,
 	detectCheckInReason,
 	formatGoalHandoff,
 	formatWorkerCheckIn,
@@ -386,6 +387,57 @@ describe("TeamBoard", () => {
 
 		board.finishWorker(w.id, "done", "ok");
 		assert.equal(workerStatusLabel(w, board), "done");
+	});
+
+	it("groups parallel workers with matching active goalTitle into one goal and keeps done goals separate", () => {
+		const board = new TeamBoard();
+		const g1 = board.ensureGoal({
+			goalId: 99, // unknown goalId should fall back cleanly
+			title: "Fjern redundante duplikater",
+			objective: "Part 1",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w1 = board.addWorker({ goalId: g1.id, phase: "executing", role: "worker", title: "Del 1", task: "part 1" });
+
+		const g2 = board.ensureGoal({
+			title: "  fjern redundante duplikater  ",
+			objective: "Part 2",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w2 = board.addWorker({ goalId: g2.id, phase: "executing", role: "worker", title: "Del 2", task: "part 2" });
+
+		assert.equal(g2.id, g1.id);
+		assert.equal(board.activeWorkersForGoal(g1.id).length, 2);
+
+		// Once finished and marked done, a new goal with the same title gets a new ID
+		board.finishWorker(w1.id, "done", "ok 1");
+		board.finishWorker(w2.id, "done", "ok 2");
+		board.setGoalPhase(g1.id, "done");
+
+		const g3 = board.ensureGoal({
+			title: "Fjern redundante duplikater",
+			objective: "New run",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		assert.notEqual(g3.id, g1.id);
+	});
+
+	it("describes bash commands after leading cd prefixes without hiding the real command", () => {
+		const withAnd = describeBashActivity(
+			"cd /Users/andreasbalevik/Development/privat/hugo/balevikit-tailwindcss-hugo-theme && diff -u a.html b.html",
+		);
+		assert.match(withAnd, /\[balevikit-tailwindcss-hugo-theme\]: diff -u a\.html b\.html/);
+
+		const withSemi = describeBashActivity(
+			"cd /Users/andreasbalevik/Development/privat/hugo; for s in a b; do git -C $s status; done",
+		);
+		assert.match(withSemi, /\[hugo\]: for s in a b; do git -C \$s status; done/);
+
+		const bareCd = describeBashActivity("cd /Users/andreasbalevik/Development/privat/hugo");
+		assert.equal(bareCd, "running: cd /Users/andreasbalevik/Development/privat/hugo");
 	});
 });
 
