@@ -13,6 +13,7 @@ import {
 	type SimultanConfig,
 } from "./src/config.ts";
 import { showSimultanDialog } from "./src/dialog.ts";
+import { SessionLogger } from "./src/logger.ts";
 import {
 	detectCheckInReason,
 	formatAssistantQuestion,
@@ -27,6 +28,7 @@ import {
 	TeamBoard,
 	truncate,
 	type WorkerRecord,
+	workerStatusLabel,
 } from "./src/team-board.ts";
 import {
 	evaluateWorkerCheckIn,
@@ -63,6 +65,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	const board = new TeamBoard();
 	let config: SimultanConfig = loadSimultanConfig(process.cwd(), getAgentDir());
 	let enabled = config.enabledByDefault;
+	let logger = new SessionLogger(getAgentDir(), process.cwd(), config.logging);
 	let toolsBeforeSimultan: string[] | null = null;
 	let lastCtx: ExtensionContext | null = null;
 	let dialogOpen = false;
@@ -150,13 +153,14 @@ export default function simultanExtension(pi: ExtensionAPI) {
 						const roleDef = ROLE_DEFINITIONS[w.role];
 						const elapsed = formatElapsed(w.startedAt);
 						const badge = w.status === "waiting" ? theme.fg("warning", "⏳") : theme.fg("accent", "●");
-						const actColor = w.status === "waiting" ? "warning" : "muted";
+						const statusColor = w.status === "waiting" ? "warning" : "muted";
+						const statusText = workerStatusLabel(w, board);
 						const progress = w.editedFiles.size > 0
 							? ` · ${w.editedFiles.size} ${w.editedFiles.size === 1 ? "file" : "files"}`
 							: w.toolCount > 0
 								? ` · ${w.toolCount} ${w.toolCount === 1 ? "step" : "steps"}`
 								: "";
-						const line = `  ${badge} ${theme.fg("accent", `#${w.id}`)} ${theme.fg("dim", `${roleDef.icon} ${w.role.padEnd(7)}`)} ${theme.fg("text", truncate(w.title, 26))} ${theme.fg(actColor, `→ ${truncate(w.activity, 32)}`)} ${theme.fg("dim", `(${elapsed}${progress})`)}`;
+						const line = `  ${badge} ${theme.fg("accent", `#${w.id}`)} ${theme.fg("dim", `${roleDef.icon} ${w.role.padEnd(7)}`)} ${theme.fg("text", truncate(w.title, 26))} ${theme.fg(statusColor, `· ${statusText}`)} ${theme.fg("dim", `(${elapsed}${progress})`)}`;
 						lines.push(truncateToWidth(line, safeW));
 					}
 
@@ -179,6 +183,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 		const escalateToCoordinator = (evaluatorNote?: string) => {
 			if (!enabled || worker.status !== "running") return;
+			logger.log("checkin_escalated", { workerId: worker.id, goalId: worker.goalId, reason, evaluatorNote });
 			pi.sendMessage(
 				{
 					customType: "simultan-checkin",
@@ -189,6 +194,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			);
 		};
 
+		logger.log("checkin_triggered", { workerId: worker.id, goalId: worker.goalId, reason });
+
 		if (!ctx) {
 			escalateToCoordinator();
 			return;
@@ -197,6 +204,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		// Evaluate silently with a low-reasoning call; wake the coordinator only when intervention is needed.
 		void evaluateWorkerCheckIn({ pi, ctx, config, worker, checkInPrompt })
 			.then((verdict) => {
+				logger.log("checkin_evaluated", {
+					workerId: worker.id,
+					goalId: worker.goalId,
+					action: verdict.action,
+					note: verdict.note,
+				});
 				if (verdict.action === "intervene") {
 					escalateToCoordinator(verdict.note);
 				}
@@ -207,6 +220,13 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	}
 
 	function handleAssistantQuestion(req: WorkerQuestionRequest, ctx: ExtensionContext) {
+		logger.log("question_asked", {
+			workerId: req.workerId,
+			question: req.question,
+			context: req.context,
+			options: req.options,
+			simultanEnabled: enabled,
+		});
 		if (!enabled) {
 			board.enqueueQuestion(req);
 			void maybeOpenDialog(ctx, false);
@@ -287,6 +307,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			onAssistantQuestion: (req) => handleAssistantQuestion(req, ctx),
 			onProgressCheck: (w) => maybeTriggerCheckIn(w),
 			onWorkerFinished: (doneWorker) => handleWorkerFinished(doneWorker, ctx),
+			onLog: (type, data) => logger.log(type, data),
 		});
 
 		return { goalId: goal.id, worker };
@@ -313,7 +334,24 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				const next = board.peekDialog();
 				if (!next) break;
 
+				logger.log("dialog_shown", {
+					dialogId: next.id,
+					kind: next.kind,
+					goalId: next.goalId,
+					workerId: next.kind === "question" ? next.workerId : undefined,
+					title: next.kind === "question" ? next.workerTitle : next.goalTitle,
+					question: next.kind === "question" ? next.question : undefined,
+					summary: next.kind === "go" ? next.summary : undefined,
+				});
 				const outcome = await showSimultanDialog(c, next, board);
+				logger.log("dialog_outcome", {
+					dialogId: next.id,
+					kind: next.kind,
+					goalId: next.goalId,
+					answered: outcome.answered,
+					answer: outcome.answered && outcome.kind === "question" ? outcome.answer : undefined,
+					choice: outcome.answered && outcome.kind === "go" ? outcome.choice : undefined,
+				});
 				if (!outcome.answered) {
 					board.deferDialog(next.id);
 					c.ui.notify("Dialog deferred — press Ctrl+Q or type /q when ready.", "info");
@@ -409,6 +447,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		board.markWorkersHandedOff(newlyFinished);
 
 		const handoffText = formatGoalHandoff(goal, newlyFinished, board);
+		logger.log("goal_handoff", { goalId: goal.id, phase: goal.phase, handoffText });
 
 		if (goal.phase === "executing" || goal.phase === "verifying") {
 			board.setGoalPhase(goal.id, "done");
@@ -738,6 +777,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					};
 				}
 				const resolved = board.answerAssistantQuestion(params.workerId, ans);
+				logger.log("question_handled", {
+					workerId: params.workerId,
+					action: "answer",
+					answer: ans,
+					resolved,
+				});
 				return {
 					content: [
 						{
@@ -752,6 +797,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			}
 
 			const escalated = board.escalateAssistantQuestion(params.workerId, params.note);
+			logger.log("question_handled", {
+				workerId: params.workerId,
+				action: "escalate",
+				note: params.note,
+				escalated,
+			});
 			// Dialog opens cleanly on agent_settled so it does not collide with streaming chat text.
 			return {
 				content: [
@@ -856,9 +907,36 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		}
 	});
 
+	// Full I/O logging hooks for coordinator messages & tools (no-op when logging is off)
+	pi.on("message_end", async (event: any) => {
+		if (!logger.isEnabled() || !event?.message) return;
+		logger.log("coordinator_message", {
+			role: event.message.role,
+			content: event.message.content,
+		});
+	});
+
+	pi.on("tool_execution_start", async (event: any) => {
+		if (!logger.isEnabled()) return;
+		logger.log("coordinator_tool_start", {
+			toolName: event?.toolName,
+			args: event?.args,
+		});
+	});
+
+	pi.on("tool_execution_end", async (event: any) => {
+		if (!logger.isEnabled()) return;
+		logger.log("coordinator_tool_end", {
+			toolName: event?.toolName,
+			isError: Boolean(event?.isError),
+			result: event?.result,
+		});
+	});
+
 	// Instant 0ms power-user shortcuts; normal messages go straight to coordinator in chat
 	pi.on("input", async (event, ctx) => {
 		lastCtx = ctx;
+		logger.log("user_input", { source: event.source, text: event.text, simultanEnabled: enabled });
 		if (!enabled || event.source !== "interactive") return { action: "continue" };
 
 		const shortcut = parseQuickShortcut(event.text, board);
@@ -913,6 +991,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		lastCtx = ctx;
 		config = loadSimultanConfig(ctx.cwd, getAgentDir());
 		enabled = config.enabledByDefault;
+		logger = new SessionLogger(getAgentDir(), ctx.cwd, config.logging);
 
 		for (const entry of ctx.sessionManager.getEntries()) {
 			if (entry.type === "custom" && entry.customType === MODE_ENTRY_TYPE) {
@@ -921,12 +1000,14 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			}
 		}
 
+		logger.log("session_start", { cwd: ctx.cwd, enabled, roles: config.roles });
 		applyToolLoadout(enabled);
 		syncStatus(ctx);
 		syncWidget(ctx);
 	});
 
 	pi.on("session_shutdown", async () => {
+		logger.log("session_shutdown", { activeWorkers: board.activeWorkers().length });
 		if (tickTimer) {
 			clearInterval(tickTimer);
 			tickTimer = null;
@@ -947,22 +1028,60 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("simultan", {
-		description: "Toggle simultan mode live: /simultan [on|off|status|clear]",
+		description: "Control simultan live: /simultan [on|off|status|clear|log on|off|note <text>]",
 		getArgumentCompletions: (prefix) => {
-			const opts = ["on", "off", "status", "clear"].filter((v) => v.startsWith(prefix.trim()));
+			const opts = ["on", "off", "status", "clear", "log on", "log off", "note"].filter((v) =>
+				v.startsWith(prefix.trim()),
+			);
 			return opts.length ? opts.map((value) => ({ value, label: value })) : null;
 		},
 		handler: async (args, ctx) => {
 			lastCtx = ctx;
-			const cmd = args.trim().toLowerCase();
+			const raw = args.trim();
+			const cmd = raw.toLowerCase();
 
 			if (cmd === "status") {
 				const active = board.activeWorkers().length;
 				const waiting = board.pendingDialogCount();
+				const logState = logger.isEnabled() ? "ON" : "OFF";
 				ctx.ui.notify(
-					`Simultan: ${enabled ? "ON" : "OFF"} · ${active} active · ${waiting} waiting`,
+					`Simultan: ${enabled ? "ON" : "OFF"} · ${active} active · ${waiting} waiting · log: ${logState}`,
 					"info",
 				);
+				return;
+			}
+
+			if (cmd === "log" || cmd.startsWith("log ")) {
+				const sub = cmd.slice(3).trim();
+				if (sub === "on") {
+					logger.setEnabled(true);
+					ctx.ui.notify(`Simultan logging ON → ${logger.getFilePath() ?? "~/.pi/agent/simultan-logs/"}`, "info");
+				} else if (sub === "off") {
+					logger.setEnabled(false);
+					ctx.ui.notify("Simultan logging OFF.", "info");
+				} else {
+					const loc = logger.getFilePath() ? ` (${logger.getFilePath()})` : "";
+					ctx.ui.notify(`Simultan logging: ${logger.isEnabled() ? "ON" : "OFF"}${loc}`, "info");
+				}
+				return;
+			}
+
+			if (cmd === "note" || cmd.startsWith("note ")) {
+				const noteText = raw.slice(4).trim();
+				if (!noteText) {
+					ctx.ui.notify("Usage: /simultan note <what felt noisy or off>", "info");
+					return;
+				}
+				if (!logger.isEnabled()) {
+					ctx.ui.notify("Logging is OFF — run /simultan log on first to record notes.", "warning");
+					return;
+				}
+				logger.log("user_note", {
+					text: noteText,
+					activeWorkers: board.activeWorkers().map((w) => ({ id: w.id, role: w.role, status: w.status, title: w.title })),
+					pendingDialogs: board.pendingDialogCount(),
+				});
+				ctx.ui.notify("Note saved to simultan log.", "info");
 				return;
 			}
 
@@ -978,6 +1097,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			}
 
 			enabled = cmd === "on" ? true : cmd === "off" ? false : !enabled;
+			logger.log("mode_changed", { enabled });
 			if (!enabled) {
 				for (const q of board.pendingAssistantQuestions()) {
 					board.escalateAssistantQuestion(q.workerId);

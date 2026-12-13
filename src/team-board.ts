@@ -703,6 +703,23 @@ export function phaseLabel(phase: GoalPhase): string {
 	}
 }
 
+/** Calm, fixed status label for the live worker bar so tool/thinking churn does not flicker. */
+export function workerStatusLabel(worker: WorkerRecord, board?: TeamBoard): string {
+	switch (worker.status) {
+		case "running":
+			return "working";
+		case "waiting":
+			if (!board) return "waiting";
+			return board.getAssistantQuestion(worker.id) ? "waiting (assistant)" : "waiting (you)";
+		case "done":
+			return "done";
+		case "stopped":
+			return "stopped";
+		case "error":
+			return "failed";
+	}
+}
+
 export function truncate(text: string, maxLen: number): string {
 	const single = text.replace(/\s+/g, " ").trim();
 	if (single.length <= maxLen) return single;

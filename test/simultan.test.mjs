@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import { defaultConfig, loadSimultanConfig, parseModelSpec } from "../src/config.ts";
+import { SessionLogger } from "../src/logger.ts";
 import {
 	CHECKIN_COOLDOWN_MS,
 	CHECKIN_RUNTIME_MS,
@@ -15,6 +16,7 @@ import {
 	parseCheckInVerdict,
 	parseQuickShortcut,
 	TeamBoard,
+	workerStatusLabel,
 } from "../src/team-board.ts";
 
 describe("config", () => {
@@ -41,6 +43,7 @@ describe("config", () => {
 
 		const cfg = loadSimultanConfig(cwd, agentDir);
 		assert.equal(cfg.enabledByDefault, true);
+		assert.equal(cfg.logging, false);
 		assert.equal(cfg.roles.scout.model, "azure-digdir/flash");
 		assert.equal(cfg.roles.scout.thinkingLevel, "minimal");
 		assert.equal(cfg.roles.worker.thinkingLevel, defaultConfig().roles.worker.thinkingLevel);
@@ -353,5 +356,62 @@ describe("TeamBoard", () => {
 			assert.match(report, /Director.*No, same file/);
 			assert.doesNotMatch(report, /Director.*Use Publish/);
 		}
+	});
+
+	it("returns calm fixed status labels independent of rapid activity updates", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({
+			title: "Calm bar",
+			objective: "No flicker",
+			phase: "executing",
+			needsGoalCheck: false,
+		});
+		const w = board.addWorker({ goalId: g.id, role: "worker", title: "Task", task: "do work" });
+		assert.equal(workerStatusLabel(w, board), "working");
+
+		board.updateActivity(w.id, "thinking…");
+		assert.equal(workerStatusLabel(w, board), "working");
+
+		board.enqueueAssistantQuestion({ workerId: w.id, question: "Pick one?", resolve: () => {} });
+		assert.equal(workerStatusLabel(w, board), "waiting (assistant)");
+
+		board.escalateAssistantQuestion(w.id);
+		assert.equal(workerStatusLabel(w, board), "waiting (you)");
+
+		board.finishWorker(w.id, "stopped");
+		assert.equal(workerStatusLabel(w, board), "stopped");
+
+		board.finishWorker(w.id, "error", "boom");
+		assert.equal(workerStatusLabel(w, board), "failed");
+
+		board.finishWorker(w.id, "done", "ok");
+		assert.equal(workerStatusLabel(w, board), "done");
+	});
+});
+
+describe("SessionLogger", () => {
+	it("stays off with zero disk writes by default, and writes JSONL when enabled", () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "simultan-log-"));
+		const agentDir = path.join(tmp, "agent");
+		fs.mkdirSync(agentDir, { recursive: true });
+
+		const logger = new SessionLogger(agentDir, "/tmp/demo-app", false);
+		logger.log("user_input", { text: "ignored while off" });
+		assert.equal(logger.getFilePath(), null);
+		assert.equal(fs.existsSync(path.join(agentDir, "simultan-logs")), false);
+
+		logger.setEnabled(true);
+		logger.log("user_note", { text: "dialog felt noisy" });
+		logger.setEnabled(false);
+		logger.log("user_input", { text: "ignored after off" });
+
+		const filePath = logger.getFilePath();
+		assert.ok(filePath);
+		const lines = fs.readFileSync(filePath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		assert.deepEqual(
+			lines.map((l) => l.type),
+			["logging_enabled", "user_note", "logging_disabled"],
+		);
+		assert.equal(lines[1].text, "dialog felt noisy");
 	});
 });

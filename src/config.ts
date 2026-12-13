@@ -11,6 +11,7 @@ export interface RoleOverride {
 
 export interface SimultanConfig {
 	enabledByDefault: boolean;
+	logging: boolean;
 	evaluatorModel?: string;
 	roles: Record<RoleName, RoleOverride>;
 }
@@ -111,6 +112,7 @@ export const COORDINATOR_INSTRUCTIONS = `You are the director's assistant in pi-
 export function defaultConfig(): SimultanConfig {
 	return {
 		enabledByDefault: true,
+		logging: false,
 		roles: {
 			scout: { thinkingLevel: ROLE_DEFINITIONS.scout.defaultThinking },
 			worker: { thinkingLevel: ROLE_DEFINITIONS.worker.defaultThinking },
@@ -159,6 +161,9 @@ export function loadSimultanConfig(cwd: string, agentDir: string): SimultanConfi
 
 		if (typeof raw.enabledByDefault === "boolean") {
 			cfg.enabledByDefault = raw.enabledByDefault;
+		}
+		if (typeof raw.logging === "boolean") {
+			cfg.logging = raw.logging;
 		}
 		const evalModel = raw.evaluatorModel ?? raw.routerModel;
 		if (typeof evalModel === "string" && evalModel.trim()) {

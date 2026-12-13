@@ -17,6 +17,7 @@ import {
 	type RoleName,
 	type SimultanConfig,
 } from "./config.ts";
+import type { LogFn } from "./logger.ts";
 import {
 	type CheckInVerdict,
 	type DialogOption,
@@ -48,6 +49,7 @@ export interface SpawnWorkerOptions {
 	onAssistantQuestion: (req: WorkerQuestionRequest) => void;
 	onProgressCheck: (worker: WorkerRecord) => void;
 	onWorkerFinished: (worker: WorkerRecord) => void;
+	onLog?: LogFn;
 }
 
 let sharedModelRuntimePromise: Promise<ModelRuntime> | null = null;
@@ -255,6 +257,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 		onAssistantQuestion,
 		onProgressCheck,
 		onWorkerFinished,
+		onLog,
 	} = opts;
 	const roleDef = ROLE_DEFINITIONS[role];
 	const worker = board.addWorker({ goalId, phase, role, title, task });
@@ -305,6 +308,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 
 			worker.steer = async (message: string) => {
 				if (!session) return;
+				onLog?.("worker_steer", { workerId: worker.id, goalId, role, message });
 				await session.steer(message);
 				board.updateActivity(worker.id, `new message: ${truncate(message, 30)}`);
 			};
@@ -315,8 +319,26 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				await session.abort();
 			};
 
+			onLog?.("worker_started", {
+				workerId: worker.id,
+				goalId,
+				phase,
+				role,
+				title,
+				task,
+				model: model ? `${model.provider}/${model.id}` : undefined,
+				thinkingLevel,
+			});
+
 			unsubscribe = session.subscribe((event: any) => {
 				if (event.type === "tool_execution_start") {
+					onLog?.("worker_tool_start", {
+						workerId: worker.id,
+						goalId,
+						role,
+						toolName: event.toolName,
+						args: event.args,
+					});
 					board.recordToolStep(worker.id, describeToolActivity(event.toolName, event.args, ctx.cwd));
 					const filePath = typeof event.args?.path === "string" ? event.args.path : undefined;
 					if (filePath && (event.toolName === "read" || event.toolName === "edit" || event.toolName === "write")) {
@@ -329,6 +351,14 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 					}
 					onProgressCheck(worker);
 				} else if (event.type === "tool_execution_end") {
+					onLog?.("worker_tool_end", {
+						workerId: worker.id,
+						goalId,
+						role,
+						toolName: event.toolName,
+						isError: Boolean(event.isError),
+						result: event.result,
+					});
 					if (worker.status === "running") {
 						board.updateActivity(worker.id, "thinking…");
 					}
@@ -336,9 +366,16 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 					if (worker.status === "running") {
 						board.updateActivity(worker.id, "thinking…");
 					}
-				} else if (event.type === "message_end" && event.message?.role === "assistant" && event.message?.usage) {
+				} else if (event.type === "message_end" && event.message) {
 					const msg = event.message;
-					if (msg.provider && msg.model) {
+					onLog?.("worker_message", {
+						workerId: worker.id,
+						goalId,
+						role,
+						messageRole: msg.role,
+						content: msg.content,
+					});
+					if (msg.role === "assistant" && msg.usage && msg.provider && msg.model) {
 						pi.appendUsage({
 							kind: "subagent",
 							provider: msg.provider,
@@ -367,6 +404,18 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				board.finishWorker(worker.id, "error", msg);
 			}
 		} finally {
+			onLog?.("worker_finished", {
+				workerId: worker.id,
+				goalId,
+				role,
+				title,
+				status: worker.status,
+				elapsedMs: Date.now() - worker.startedAt,
+				toolCount: worker.toolCount,
+				editedFiles: Array.from(worker.editedFiles),
+				summary: worker.summary,
+				error: worker.error,
+			});
 			unsubscribe?.();
 			session?.dispose();
 			worker.steer = undefined;
