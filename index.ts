@@ -79,6 +79,16 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	let dialogOpen = false;
 	let tickTimer: ReturnType<typeof setInterval> | null = null;
 	let orchestrationTools: ToolDefinition<any, any, any>[] = [];
+	const recentDirectorContext: string[] = [];
+
+	function rememberDirectorNote(note: string) {
+		const cleaned = note.replace(/\s+/g, " ").trim();
+		if (!cleaned) return;
+		recentDirectorContext.push(truncate(cleaned, 220));
+		if (recentDirectorContext.length > 5) {
+			recentDirectorContext.shift();
+		}
+	}
 
 	function rememberUiCtx(ctx?: ExtensionContext | null): ExtensionContext | null {
 		if (ctx && (ctx.hasUI || !lastCtx)) {
@@ -94,6 +104,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			if (!lastCtx) return null;
 			return createBackgroundCoordinatorSession({ ctx: lastCtx, tools: orchestrationTools });
 		},
+		getDirectorContext: () => recentDirectorContext.map((n) => `- ${n}`).join("\n"),
 		onSummary: (event, summary) => {
 			const goal = board.getGoal(event.goalId);
 			const title = goal?.title ?? event.title ?? "Background update";
@@ -671,13 +682,28 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const { execution, review } = splitGoSteps(proposedSteps);
 		if (execution.length === 0) return;
 
-		if (execution.every((step) => step.role === "advisor")) {
+		const targetPhase: GoalPhase = execution.every((step) => step.role === "advisor") ? "verifying" : "executing";
+		const hasConflictingActive = board.activeWorkersForGoal(goal.id).some((w) => w.phase !== targetPhase);
+		const targetGoal = hasConflictingActive
+			? board.ensureGoal({
+				title: goal.title,
+				objective: goal.objective,
+				phase: targetPhase,
+				needsGoalCheck: false,
+			})
+			: goal;
+		if (hasConflictingActive) {
 			goal.pendingReviewSteps = undefined;
 			goal.needsGoalCheck = false;
-			board.setGoalPhase(goal.id, "verifying");
+		}
+
+		if (targetPhase === "verifying") {
+			targetGoal.pendingReviewSteps = undefined;
+			targetGoal.needsGoalCheck = false;
+			board.setGoalPhase(targetGoal.id, "verifying");
 			for (const step of execution) {
 				launchWorker(ctx, {
-					goalId: goal.id,
+					goalId: targetGoal.id,
 					phase: "verifying",
 					role: step.role,
 					title: step.title,
@@ -687,12 +713,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			return;
 		}
 
-		goal.pendingReviewSteps = review.length > 0 ? review : undefined;
-		goal.needsGoalCheck = review.length === 0 && choice.withGoalCheck;
-		board.setGoalPhase(goal.id, "executing");
+		targetGoal.pendingReviewSteps = review.length > 0 ? review : undefined;
+		targetGoal.needsGoalCheck = review.length === 0 && choice.withGoalCheck;
+		board.setGoalPhase(targetGoal.id, "executing");
 		for (const step of execution) {
 			launchWorker(ctx, {
-				goalId: goal.id,
+				goalId: targetGoal.id,
 				phase: "executing",
 				role: step.role,
 				title: step.title,
@@ -723,7 +749,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				}),
 			),
 			yieldToWorkers: Type.Optional(Type.Boolean({
-				description: "Set true on every dispatch in the final batch when only waiting remains. Omit if you need another turn before workers finish.",
+				description: "Defaults to true so control returns to chat immediately after this batch. Pass false only if you explicitly need another turn before workers finish.",
 			})),
 			goalId: Type.Optional(Type.Number({ description: "Attach to an existing active (not done) Goal ID if part of an ongoing goal" })),
 			goalTitle: Type.Optional(
@@ -772,7 +798,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					},
 				],
 				details: { goalId, workerId: worker.id, role, phase, title: worker.title },
-				terminate: params.yieldToWorkers === true,
+				terminate: params.yieldToWorkers !== false,
 			};
 		},
 		renderCall(args, theme) {
@@ -890,6 +916,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			}
 
 			const disposition = await target.steer(params.message);
+			rememberDirectorNote(`Steered #${target.id} (${target.title}): ${truncate(params.message, 120)}`);
 			const status = formatSteerStatus(target, disposition);
 			return {
 				content: [{ type: "text", text: status }],
@@ -926,6 +953,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			}
 
 			if ((await stopWorkers([target])).length) throw new Error(`Could not confirm stop for #${target.id}.`);
+			rememberDirectorNote(`Stopped #${target.id} (${target.title})`);
 			return {
 				content: [{ type: "text", text: `Stopped #${target.id} (${target.title}).` }],
 				details: { workerId: target.id, title: target.title },
@@ -964,36 +992,42 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			rememberUiCtx(ctx);
-			const goalId = params.goalId ?? 0;
-			board.enqueueDecisionDialog({
-				goalId,
+			let resolvedGoalId = params.goalId && params.goalId > 0 ? params.goalId : 0;
+			const item = board.enqueueDecisionDialog({
+				goalId: resolvedGoalId,
 				title: params.title,
 				why: params.why,
 				options: params.options,
 				recommendation: params.recommendation,
 				resolve: (answer) => {
 					if (!enabled) return;
-					const msg = [
-						`[Simultan decision] ${params.title}${goalId > 0 ? ` (Goal ${goalId})` : ""}`,
+					const matchedOption = params.options.find((o) => o.label === answer);
+					const lines = [
+						`[Simultan decision] ${params.title}${resolvedGoalId > 0 ? ` (Goal ${resolvedGoalId})` : ""}`,
+						`Context: ${params.why}`,
 						`Director chose: ${answer}`,
-					].join("\n");
+					];
+					if (matchedOption?.description) {
+						lines.push(`Selected option details: ${matchedOption.description}`);
+					}
 					bgCoordinator.enqueue({
 						kind: "decision",
-						goalId,
+						goalId: resolvedGoalId,
 						title: params.title,
-						prompt: msg,
+						prompt: lines.join("\n"),
 					});
 				},
 			});
+			resolvedGoalId = item.goalId;
 
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Decision dialog queued ("${params.title}"). It will open when your turn ends (or via Ctrl+Q). Do not repeat the options in chat.`,
+						text: `Decision dialog queued ("${params.title}"${resolvedGoalId > 0 ? `, Goal ${resolvedGoalId}` : ""}). It will open when your turn ends (or via Ctrl+Q). Do not repeat the options in chat.`,
 					},
 				],
-				details: { title: params.title, optionCount: params.options.length },
+				details: { title: params.title, goalId: resolvedGoalId, optionCount: params.options.length },
 			};
 		},
 		renderCall() {
@@ -1241,6 +1275,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const target = board.getWorker(shortcut.workerId);
 			if (target?.steer) {
 				const disposition = await target.steer(shortcut.message);
+				rememberDirectorNote(`Steered #${target.id} (${target.title}): ${truncate(shortcut.message, 120)}`);
 				appendCard({
 					kind: "steer",
 					goalId: target.goalId,
@@ -1474,6 +1509,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					ctx.ui.notify(`Stopped ${active.length - failed.length}/${active.length}. Unconfirmed: ${ids}. Still active: ${board.activeWorkers().length}.`, "error");
 					return;
 				}
+				for (const w of active) rememberDirectorNote(`Stopped #${w.id} (${w.title})`);
 				ctx.ui.notify(`Stopped ${active.length} ${active.length === 1 ? "worker" : "workers"}.`, "info");
 				return;
 			}
@@ -1488,6 +1524,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				ctx.ui.notify(`Could not confirm stop for #${w.id}.`, "error");
 				return;
 			}
+			rememberDirectorNote(`Stopped #${w.id} (${w.title})`);
 			ctx.ui.notify(`Stopped #${w.id} (${w.title}).`, "info");
 		},
 	});

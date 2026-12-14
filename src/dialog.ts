@@ -8,7 +8,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { ROLE_DEFINITIONS } from "./config.ts";
-import { splitGoSteps } from "./team-board.ts";
+import { splitGoSteps, truncate } from "./team-board.ts";
 import type {
 	GoDecision,
 	PendingDecisionDialog,
@@ -175,9 +175,13 @@ async function showChoiceDialog(
 			lines.push(border("─".repeat(safeW)));
 
 			const queueBadge = queueCount > 1 ? theme.fg("warning", ` (1 of ${queueCount})`) : "";
+			const goal = item.goalId > 0 ? board.getGoal(item.goalId) : undefined;
+			const goalPrefix = item.goalId > 0
+				? `Goal ${item.goalId}${goal ? ` (${truncate(goal.title, 26)})` : ""} · `
+				: "";
 			const header = isDecision
-				? `  ◆ ${item.title}${queueBadge}`
-				: `  #${item.workerId} · ${item.workerTitle}${queueBadge}`;
+				? `  ◆ ${goalPrefix}${item.title}${queueBadge}`
+				: `  ${goalPrefix}#${item.workerId} · ${item.workerTitle}${queueBadge}`;
 			lines.push(...wrapTextWithAnsi(theme.fg(borderToken, header), safeW));
 			lines.push("");
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.1] - 2026-12-14
+
+- **Fix missing orchestration tools in background coordinator:** Pass every custom simultan tool name explicitly in `options.tools` when creating the background coordinator session (`src/worker-runner.ts`), because Pi filters `customTools` against `options.tools`. Previously, all 7 simultan tools (`dispatch_worker`, `request_go`, `request_decision`, `steer_worker`, `stop_worker`, `reply_question`, `team_status`) were stripped from the background coordinator, preventing it from automatically opening Go/decision dialogs after `explore` or dispatching workers after a decision.
+- **Full decision context & quieter dispatch:** Include `why` and the selected option's description in decision events sent to the background coordinator (`index.ts`), and suppress redundant summary cards when a decision dispatches or steers background workers (`src/background-coordinator.ts`).
+- **Keep Go execution grouped & prevent premature advisor checks:** Allocate one shared execution goal when Go is approved while an `explore` scout is still running (`index.ts`), and require at least one finished `executing` worker before `TeamBoard.startGoalCheck()` launches `verifying` (`src/team-board.ts`).
+- **Accurate parallel git file tracking:** Only run `diffGitDirtyFiles` for workers that executed `bash`, and filter out paths already claimed by overlapping sibling workers (`src/worker-runner.ts`, `src/team-board.ts`) so concurrent edits are never misattributed across workers.
+- **Context-aware, tighter background coordinator:** Pass read-only director action history (stops & steers) into `BackgroundCoordinator` prompts (`index.ts`, `src/background-coordinator.ts`), raise background coordinator reasoning to `medium`, tighten summary card conciseness, and keep `advisor` reviews within explicit task/MVP scope (`src/config.ts`).
+- **Default `yieldToWorkers: true`, goal-owned decision dialogs & quieter file overlap notices:** Yield control back to chat by default after `dispatch_worker` batches (opt-out with `yieldToWorkers: false`), infer sole active `goalId` and deduplicate pending decision dialogs per goal with goal labels in dialog headers (`src/team-board.ts`, `src/dialog.ts`, `index.ts`), and stop sending `[Team notice]` steers on read-only sibling file reads (`src/team-board.ts`).
+
 ## [0.7.0] - 2026-12-14
 
 - **Background coordinator keeps main chat free:** Route worker handoffs, worker questions, director decision follow-ups, Go plan adjustments, and escalated check-ins to a dedicated in-memory background coordinator session (`src/background-coordinator.ts`) instead of triggering turns on the main chat session.

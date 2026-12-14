@@ -348,6 +348,7 @@ export class TeamBoard {
 	startGoalCheck(goal: GoalRecord, finished: WorkerRecord[], enabled: boolean): boolean {
 		const hasReviewSteps = (goal.pendingReviewSteps?.length ?? 0) > 0;
 		if (goal.phase !== "executing" || (!goal.needsGoalCheck && !hasReviewSteps)) return false;
+		if (!finished.some(w => w.phase === "executing")) return false;
 		goal.needsGoalCheck = false;
 		if (!enabled || finished.some(w => w.status !== "done")) {
 			goal.pendingReviewSteps = undefined;
@@ -377,17 +378,17 @@ export class TeamBoard {
 		}
 
 		const overlapping: WorkerRecord[] = [];
-		for (const other of this.activeWorkers()) {
-			if (other.id === workerId) continue;
-			// Only warn roles that can actually edit files; read-only scouts/advisors don't overwrite
-			if (other.role !== "worker") continue;
-			const otherTouched = other.touchedFiles.has(normalized);
-			const otherEdited = other.editedFiles.has(normalized);
-			if ((isEdit && otherTouched) || (!isEdit && otherEdited && w.role === "worker")) {
-				const pairKey = [Math.min(workerId, other.id), Math.max(workerId, other.id), normalized].join(":");
-				if (!this.notifiedOverlaps.has(pairKey)) {
-					this.notifiedOverlaps.add(pairKey);
-					overlapping.push(other);
+		if (isEdit) {
+			for (const other of this.activeWorkers()) {
+				if (other.id === workerId) continue;
+				// Only warn roles that can actually edit files; read-only scouts/advisors don't overwrite
+				if (other.role !== "worker") continue;
+				if (other.touchedFiles.has(normalized)) {
+					const pairKey = [Math.min(workerId, other.id), Math.max(workerId, other.id), normalized].join(":");
+					if (!this.notifiedOverlaps.has(pairKey)) {
+						this.notifiedOverlaps.add(pairKey);
+						overlapping.push(other);
+					}
 				}
 			}
 		}
@@ -534,10 +535,24 @@ export class TeamBoard {
 		recommendation: string;
 		resolve: (answer: string) => void;
 	}): PendingDecisionDialog {
+		let goalId = input.goalId && input.goalId > 0 ? input.goalId : 0;
+		if (goalId === 0) {
+			const openGoals = Array.from(this.goals.values()).filter((g) => g.phase !== "done");
+			if (openGoals.length === 1) {
+				goalId = openGoals[0].id;
+			}
+		}
+		if (goalId > 0) {
+			// Replace any stale pending decision dialog for the same goal (prevents main/bg race duplicates)
+			this.dialogQueue = this.dialogQueue.filter(
+				(d) => !(d.kind === "decision" && d.goalId === goalId),
+			);
+		}
+
 		const item: PendingDecisionDialog = {
 			kind: "decision",
-			id: `dec-${input.goalId ?? 0}-${Date.now()}`,
-			goalId: input.goalId ?? 0,
+			id: `dec-${goalId}-${Date.now()}`,
+			goalId,
 			title: input.title.trim(),
 			why: input.why.trim(),
 			options: input.options,
@@ -1272,4 +1287,24 @@ export function diffGitDirtyFiles(before: Map<string, string>, after: Map<string
 		}
 	}
 	return changed;
+}
+
+/** Excludes git-dirty paths already claimed by overlapping sibling workers so parallel edits aren't misattributed. */
+export function filterSiblingGitEdits(
+	board: TeamBoard,
+	worker: WorkerRecord,
+	changedPaths: string[],
+	now = Date.now(),
+): string[] {
+	const siblingClaimed = new Set<string>();
+	for (const other of board.listWorkers()) {
+		if (other.id === worker.id) continue;
+		const otherEnd = other.finishedAt ?? now;
+		if (other.startedAt <= now && otherEnd >= worker.startedAt) {
+			for (const p of other.editedFiles) {
+				siblingClaimed.add(p);
+			}
+		}
+	}
+	return changedPaths.filter((p) => worker.editedFiles.has(p) || !siblingClaimed.has(p));
 }

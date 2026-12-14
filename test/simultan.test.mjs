@@ -18,6 +18,7 @@ import {
 	formatSteerStatus,
 	takeSilentToolAlert,
 	diffGitDirtyFiles,
+	filterSiblingGitEdits,
 	formatCompactTokens,
 	formatGoalHandoff,
 	formatWorkerCheckIn,
@@ -747,6 +748,58 @@ describe("TeamBoard", () => {
 		assert.equal(board.clearPendingDialogs(), 1);
 		assert.equal(board.pendingDialogCount(), 0);
 		assert.equal(pending.phase, "explore");
+	});
+
+	it("does not trigger startGoalCheck for explore-only finished workers and excludes overlapping sibling git edits", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({ title: "MVP", objective: "Build MVP", phase: "explore", needsGoalCheck: true });
+		const scout = board.addWorker({ goalId: g.id, phase: "explore", role: "scout", title: "Recon", task: "Inspect" });
+		board.setGoalPhase(g.id, "executing");
+		board.finishWorker(scout.id, "done", "Found files");
+		assert.equal(board.startGoalCheck(g, [scout], true), false);
+		assert.equal(g.needsGoalCheck, true);
+
+		const w1 = board.addWorker({ goalId: g.id, phase: "executing", role: "worker", title: "Newsroom", task: "Edit newsroom" });
+		const w2 = board.addWorker({ goalId: g.id, phase: "executing", role: "worker", title: "Tips", task: "Edit tips" });
+		board.recordFileTouch(w1.id, "src/newsroom.mjs", true);
+		board.recordFileTouch(w2.id, "src/tips.mjs", true);
+		assert.deepEqual(
+			filterSiblingGitEdits(board, w1, ["src/newsroom.mjs", "src/tips.mjs", "dist/generated.txt"]),
+			["src/newsroom.mjs", "dist/generated.txt"],
+		);
+	});
+
+	it("infers sole active goalId, deduplicates pending decision dialogs per goal, and ignores read-only overlaps", () => {
+		const board = new TeamBoard();
+		const g = board.ensureGoal({ title: "MVP", objective: "Build", phase: "explore", needsGoalCheck: false });
+		const w1 = board.addWorker({ goalId: g.id, phase: "executing", role: "worker", title: "Module", task: "Write module" });
+		const w2 = board.addWorker({ goalId: g.id, phase: "executing", role: "worker", title: "Server", task: "Read module" });
+
+		// Pure read by w2 of a file edited by w1 should NOT steer w1
+		assert.deepEqual(board.recordFileTouch(w1.id, "src/newsroom.mjs", true), []);
+		assert.deepEqual(board.recordFileTouch(w2.id, "src/newsroom.mjs", false), []);
+
+		// Decision dialog without goalId infers sole active goal and deduplicates repeat calls for the same goal
+		const d1 = board.enqueueDecisionDialog({
+			title: "First decision",
+			why: "Need choice",
+			options: [{ label: "A" }, { label: "B" }],
+			recommendation: "A",
+			resolve() {},
+		});
+		assert.equal(d1.goalId, g.id);
+
+		const d2 = board.enqueueDecisionDialog({
+			title: "Updated decision",
+			why: "Need choice",
+			options: [{ label: "A" }, { label: "B" }],
+			recommendation: "A",
+			resolve() {},
+		});
+		assert.equal(d2.goalId, g.id);
+		assert.equal(board.pendingDialogCount(), 1);
+		assert.equal(board.peekDialog()?.kind, "decision");
+		assert.equal(board.peekDialog()?.title, "Updated decision");
 	});
 });
 

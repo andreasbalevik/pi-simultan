@@ -27,6 +27,7 @@ import {
 	describeBashActivity,
 	type DialogOption,
 	diffGitDirtyFiles,
+	filterSiblingGitEdits,
 	type GoalPhase,
 	parseCheckInVerdict,
 	snapshotGitDirtyFiles,
@@ -100,8 +101,9 @@ export async function createBackgroundCoordinatorSession(opts: {
 		agentDir,
 		modelRuntime,
 		model,
-		thinkingLevel: "low",
-		tools: ["read", "grep", "find", "ls"],
+		thinkingLevel: "medium",
+		// Pi filters customTools against options.tools; list every custom tool name explicitly.
+		tools: ["read", "grep", "find", "ls", ...customTools.map((t) => t.name)],
 		customTools,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(ctx.cwd),
@@ -319,6 +321,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 		let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
 		let unsubscribe: (() => void) | undefined;
 		const gitBefore = role === "worker" ? snapshotGitDirtyFiles(ctx.cwd) : null;
+		let usedBash = false;
 		const usageTotals = {
 			input: 0,
 			output: 0,
@@ -394,6 +397,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 					// A stop during prompt preflight can precede Pi creating the active run.
 					created.session.agent.abort();
 				} else if (event.type === "tool_execution_start") {
+					if (event.toolName === "bash") usedBash = true;
 					onLog?.("worker_tool_start", {
 						toolCallId: event.toolCallId,
 						workerId: worker.id,
@@ -466,9 +470,10 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 		try {
 			await runWorkerSession(board, worker, prepare);
 		} finally {
-			if (gitBefore) {
+			if (gitBefore && usedBash) {
 				const gitAfter = snapshotGitDirtyFiles(ctx.cwd);
-				for (const changedPath of diffGitDirtyFiles(gitBefore, gitAfter)) {
+				const changed = diffGitDirtyFiles(gitBefore, gitAfter);
+				for (const changedPath of filterSiblingGitEdits(board, worker, changed)) {
 					worker.editedFiles.add(changedPath);
 				}
 			}

@@ -19,6 +19,7 @@ export interface BackgroundCoordinatorOptions {
 	pi: Pick<ExtensionAPI, "appendUsage">;
 	board: TeamBoard;
 	createSession: () => Promise<CoordinatorSession | null>;
+	getDirectorContext?: () => string;
 	onSummary: (event: CoordinatorEvent, summary: string) => void;
 	onError?: (event: CoordinatorEvent, error: string) => void;
 	onStateChange?: () => void;
@@ -192,7 +193,11 @@ export class BackgroundCoordinator {
 						workerId: event.workerId,
 					});
 
-					await session.prompt(event.prompt);
+					const directorCtx = this.opts.getDirectorContext?.().trim();
+					const prompt = directorCtx
+						? `[Read-only director actions — informational only; main chat handles director messages. Do NOT dispatch or steer work based on this block.]\n${directorCtx}\n\n${event.prompt}`
+						: event.prompt;
+					await session.prompt(prompt);
 					if (gen !== this.generation) break;
 
 					this.escalateUnansweredQuestions(event);
@@ -255,6 +260,9 @@ export class BackgroundCoordinator {
 
 		const summary = extractAssistantText(this.lastAssistantMessage);
 		if (isSilentReply(summary)) return;
+
+		// If a decision already dispatched or steered workers, let the live bar + spawn card speak for themselves.
+		if (event.kind === "decision" && (this.turnTools.has("dispatch_worker") || this.turnTools.has("steer_worker"))) return;
 
 		// If a check-in only steered silently, keep chat quiet.
 		if (event.kind === "checkin" && !this.turnTools.has("stop_worker")) return;

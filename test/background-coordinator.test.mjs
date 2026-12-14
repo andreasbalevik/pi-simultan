@@ -180,6 +180,36 @@ describe("BackgroundCoordinator", () => {
 		assert.equal(board.peekDialog()?.kind, "question");
 	});
 
+	it("suppresses summary cards when a decision dispatches background workers", async () => {
+		const board = new TeamBoard();
+		const summaries = [];
+		let settledCount = 0;
+
+		const fake = createFakeSession(async (_prompt, emit) => {
+			emit({ type: "tool_execution_start", toolName: "dispatch_worker", args: { role: "worker", title: "Sync json-ld" } });
+			emit({ type: "tool_execution_end", toolName: "dispatch_worker", isError: false });
+			emit({ type: "message_end", message: makeAssistantMessage("Starter arbeidere.") });
+		});
+
+		const coord = new BackgroundCoordinator({
+			pi: fakePi,
+			board,
+			createSession: async () => fake.session,
+			onSummary: (event, text) => summaries.push({ event, text }),
+			onSettled: () => { settledCount++; },
+		});
+
+		coord.enqueue({
+			kind: "decision",
+			goalId: 2,
+			title: "Sync json-ld",
+			prompt: "[Simultan decision] Sync json-ld (Goal 2)\nDirector chose: A",
+		});
+
+		await waitUntil(() => settledCount === 1 && !coord.isBusy());
+		assert.equal(summaries.length, 0);
+	});
+
 	it("aborts active work, clears queued events, and disposes the session on stop", async () => {
 		const board = new TeamBoard();
 		let releasePrompt;
@@ -219,5 +249,30 @@ describe("BackgroundCoordinator", () => {
 		assert.equal(coord.pendingCount(), 0);
 		assert.equal(fake.prompts.length, 1);
 		assert.equal(summaries.length, 0);
+	});
+
+	it("prepends recent director chat context to background coordinator prompts when available", async () => {
+		const board = new TeamBoard();
+		let settled = 0;
+		const fake = createFakeSession(async (_prompt, emit) => {
+			emit({ type: "message_end", message: makeAssistantMessage("SILENT") });
+		});
+
+		const coord = new BackgroundCoordinator({
+			pi: fakePi,
+			board,
+			createSession: async () => fake.session,
+			getDirectorContext: () => "- Director: Stopp roadmap-arbeideren\n- Stopped #3 (Roadmap)",
+			onSummary: () => {},
+			onSettled: () => { settled++; },
+		});
+
+		coord.enqueue({ kind: "handoff", goalId: 2, prompt: "[Simultan handoff] Goal 2" });
+		await waitUntil(() => settled === 1 && !coord.isBusy());
+
+		assert.equal(fake.prompts.length, 1);
+		assert.match(fake.prompts[0], /\[Read-only director actions/);
+		assert.match(fake.prompts[0], /Stopped #3 \(Roadmap\)/);
+		assert.match(fake.prompts[0], /\[Simultan handoff\] Goal 2/);
 	});
 });
