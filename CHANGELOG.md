@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.0] - 2026-12-14
+
+- **On-demand Worker expertise:** Offer one bundled `simultan-developer` skill for bug fixes, changes to shared behavior and regression tests. Pi advertises its metadata; the Worker reads the short guide when relevant. No new role, dependency, tool or global skill discovery.
+
 ## [0.9.0] - 2026-12-14
 
 - **Purpose-driven goals:** Separate the shared outcome, constraints and success criteria from individual tasks. Carry them through parallel work, Go, follow-up decisions, independent checks and handoff. Existing shortcuts still work.

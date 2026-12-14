@@ -27,6 +27,12 @@ En rolle beskriver ansvar. En skill gir fagkunnskap til en bestemt oppgave. En W
 | `worker` · Deliver | Hva er det minste som løser hele oppgaven? | Gjennomfører og kontrollerer endringen, også samspillet mellom deler når det trengs. |
 | `advisor` · Challenge | Hvordan kan dette fortsatt være feil? | Etterprøver resultatet uavhengig, uten å endre filer. Viser konkrete konsekvenser eller sier at det ikke er grunnlag for innvendinger. |
 
+### Fagstøtte ved behov
+
+Bare Worker får tilbud om [simultan-developer](src/skills/simultan-developer/SKILL.md). Pi viser navn, beskrivelse og filsti. Worker leser veiledningen ved feilretting, endringer i delt oppførsel og regresjonstester. En enkel tekstendring trenger den ikke.
+
+Veiledningen dekker det rolleinstruksen ikke konkretiserer: når regler bør deles, hvordan en feil kan gjenskapes og hva testen må bevise. For eksempel er ikke HTTP 400 nok hvis en avvist endring likevel ble lagret. Veiledningen følger med utvidelsen. Du trenger ingen ekstra installasjon, og bakgrunnsagentene arver ikke hele skill-biblioteket ditt.
+
 ### Hva følger med oppdraget?
 
 Koordinatoren beskriver det felles målet (`goalObjective`), grensene (`constraints`) og hvordan resultatet kan kontrolleres (`successCriteria`). Hver agent får sin egen `task`. Du trenger ikke skrive en mal. Du ser målet i `/team` og Go-dialogen. Senere oppgaver på samme mål beholder det opprinnelige grunnlaget.

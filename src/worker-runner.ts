@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
@@ -351,6 +352,9 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				noExtensions: true,
 				extensionFactories,
 				noSkills: true,
+				additionalSkillPaths: role === "worker"
+					? [fileURLToPath(new URL("./skills/simultan-developer/SKILL.md", import.meta.url))]
+					: [],
 				noPromptTemplates: true,
 				noThemes: true,
 				systemPromptOverride: () => roleDef.systemPrompt,

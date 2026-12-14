@@ -1,6 +1,6 @@
 {
   "name": "pi-simultan",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Parallel subagent orchestration for Pi: scout, worker, advisor with shared team context and direct question dialogs.",
   "type": "module",
   "private": true,
