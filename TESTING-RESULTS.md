@@ -1,10 +1,21 @@
 # Måleplan og åpne funn
 
-## Resultat: Lite 0.2.0 · 14.12.2026
+## Gjeldende benchmark: opprinnelig opplegg gjenopprettet
+
+Benchmarken er tilbakeført til opplegget før tilpasningen til v0.7.1, med `815de6a` som utgangspunkt. Versjons-, rolle- og oppgavesammenligningene er gjenopprettet; Plain Pi er fortsatt bare en tids-/tokenreferanse. CSV-rettingen og innlasting etter `/reload` er beholdt. Ingen Simultan-implementasjon er endret.
+
+- **Lite bruker igjen scenario 0.1.0:** lokalt oppslag, tre parallelle agenter og målrettet stopp av Worker med tittelen Roadmap. Ti kontroller for Simultan, sju for Plain Pi. Full er uendret. Én repetisjon er standard; velg flere ved stabilitetstesting.
+- **v0.7.1 er valgfri:** Den kan fortsatt velges, men benchmarken tilpasses ikke dens strategi. Manglende Roadmap-mål betyr at den foreskrevne stoppsituasjonen ikke ble testet, ikke at en stoppordre ble ignorert.
+- **Gamle bevis beholdes:** Resultatene fra Lite 0.2.0 under er historiske og skal ikke blandes med det gjenopprettede scenarioet. Ingen kjøringer, logger eller scorer er slettet.
+- **Neste test:** Oppdater installerte utvidelser med `pi update --extensions`, eller bruk `/reload` ved utviklingsinnlasting. Velg ønskede versjoner og samme modell, tenkenivå og grenser gjennom hele eksperimentet. Sammenlign levering før ressursbruk. Ingen ny modellkjøring er startet som del av tilbakeføringen.
+
+**Verifisert ved tilbakeføring:** 35/35 benchmarktester består. En simulert Lite-kjøring bekrefter én standardrepetisjon, ti kontroller, rangert oversikt og lagret full rapport. CSV-regresjonstesten feilet på den gamle kontrollen og består med den beholdte rettingen; ugyldige og manglende fakturarader avvises fortsatt. Ulike scenarioversjoner kan ikke dele rangering eller Plain Pi-referanse. Dette er automatiserte kontroller uten modellkall, ikke en ny måleserie. Aktiv Pi-sesjon er ikke lastet på nytt; uavhengig kodegjennomgang gjenstår.
+
+## Historisk resultat: Lite 0.2.0 · 14.12.2026
 
 **v0.7.1 er eneste kvalifiserende Simultan-versjon i denne serien.** Den bestod alle sju leveransekontrollene i alle fem forsøk og hadde lavest observert median for samlet tid og tokens. Det er ikke bevis for at den er best på andre oppgaver eller modeller.
 
-**Neste steg:** Undersøk de manglende leveransene og avslutningene før vi endrer Simultan. Mål deretter én endring av gangen mot v0.7.1. Ingen hybrid eller ny versjon er dokumentert som bedre.
+**Oppfølgingsspor fra denne historiske serien:** Undersøk de manglende leveransene og avslutningene før vi endrer Simultan. v0.7.1 var referansen i denne serien; den er ikke pålagt som referanse i nye eksperimenter. Ingen hybrid eller ny versjon er dokumentert som bedre.
 
 ### Oppsett og sammenligningsgrunnlag
 
