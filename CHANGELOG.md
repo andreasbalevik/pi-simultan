@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0] - 2026-12-14
+
+- **Reliable worker stop & terminal status:** Register abort handling immediately on worker startup (including pre-prompt setup and pending `ask_assistant` calls), confirm actual stop status in `/stop`, `stop_worker`, and `session_shutdown`, suppress unnecessary coordinator handoffs on pure user stops, and validate the final observed assistant message (`stopReason`, error, truncation, empty text) so failed runs are never reported as `done`.
+- **Enforced Go & decision gates:** Block `dispatch_worker(phase: "execute")` on goals with a pending Go or decision dialog (and after Go `Adjust plan` / `Explore more` until re-approved). `Adjust plan` now routes your guidance back to the coordinator for plan revision before any code edits.
+- **Sequential advisor verification:** Split `advisor` steps in Go `proposedSteps` to run automatically in the `verifying` phase after `worker` steps complete successfully (avoiding premature reviews and duplicate advisors), and mark them `(after execution)` in the Go dialog.
+- **Clean `/simultan off`:** Stop active workers and clear pending dialogs/questions when turning Simultan off, reporting any unconfirmed stops as errors.
+- **Leaner coordination & accurate live tool tracking:** Add `yieldToWorkers` on `dispatch_worker` to skip redundant post-dispatch waiting turns, deduplicate repeated status-bar updates, track concurrent active tools via `tool_execution_update` with separate silent-tool alerts, and report accurate queued/handled steer status.
+
 ## [0.5.0] - 2026-12-13
 
 - Replace framed `present_brief` boxes and verbose 3-part decision memos with an action-first, scannable output style (outcome/next action on line 1, max 5 items or compact table, tangents separated, 1 concrete next step, and concise ranked options with 1-line trade-offs in choice dialogs).

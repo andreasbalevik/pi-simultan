@@ -19,9 +19,12 @@ import {
 	type SimultanConfig,
 } from "./src/config.ts";
 import { showSimultanDialog } from "./src/dialog.ts";
+import { stopWorkers } from "./src/worker-lifecycle.ts";
 import { SessionLogger } from "./src/logger.ts";
 import {
 	detectCheckInReason,
+	formatSteerStatus,
+	takeSilentToolAlert,
 	formatAssistantQuestion,
 	formatCompactTokens,
 	formatElapsed,
@@ -33,6 +36,7 @@ import {
 	phaseLabel,
 	type ProposedStep,
 	shouldDirectSteerCheckIn,
+	splitGoSteps,
 	TeamBoard,
 	truncate,
 	type WorkerRecord,
@@ -68,6 +72,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	let logger = new SessionLogger(getAgentDir(), process.cwd(), config.logging);
 	let toolsBeforeSimultan: string[] | null = null;
 	let lastCtx: ExtensionContext | null = null;
+	let lastStatus: string | undefined | null = null;
 	let dialogOpen = false;
 	let tickTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -101,11 +106,6 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			return;
 		}
 
-		if (!enabled) {
-			c.ui.setStatus(STATUS_KEY, undefined);
-			return;
-		}
-
 		const activeCount = board.activeWorkers().length;
 		const waitingCount = board.pendingDialogCount();
 		const indicator = activeCount > 0 || waitingCount > 0 ? theme.fg("accent", "●") : theme.fg("dim", "○");
@@ -116,7 +116,10 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				? ` ${theme.fg("accent", `[${activeCount} active]`)}`
 				: "";
 
-		c.ui.setStatus(STATUS_KEY, base + extra);
+		const status = enabled ? base + extra : undefined;
+		if (status === lastStatus) return;
+		c.ui.setStatus(STATUS_KEY, status);
+		lastStatus = status;
 	}
 
 	/** Ephemeral bar above input: appears while workers run or dialogs wait, disappears cleanly when done. */
@@ -180,14 +183,9 @@ export default function simultanExtension(pi: ExtensionAPI) {
 						if (w.totalTokens && w.totalTokens > 0) {
 							metaParts.push(`${formatCompactTokens(w.totalTokens)} tok`);
 						}
-						if (
-							w.status === "running" &&
-							w.currentToolStartedAt !== undefined &&
-							w.currentTool &&
-							w.currentTool !== "ask_assistant" &&
-							Date.now() - w.currentToolStartedAt >= 30_000
-						) {
-							metaParts.push(`${w.currentTool} ${formatElapsed(w.currentToolStartedAt)}`);
+						for (const tool of w.activeTools.values()) {
+							if (tool.name === "ask_assistant" || Date.now() - tool.startedAt < 30_000) continue;
+							metaParts.push(`${tool.name} ${formatElapsed(tool.startedAt)}`);
 						}
 						const line = `  ${badge} ${theme.fg("accent", `#${w.id}`)} ${theme.fg("dim", `${roleDef.icon} ${w.role.padEnd(7)}`)} ${theme.fg("text", truncate(w.title, 26))} ${theme.fg(statusColor, `· ${statusText}`)} ${theme.fg("dim", `(${metaParts.join(" · ")})`)}`;
 						lines.push(truncateToWidth(line, safeW));
@@ -203,11 +201,10 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 	function maybeTriggerCheckIn(worker: WorkerRecord) {
 		if (!enabled) return;
-		const reason = detectCheckInReason(worker);
+		const silence = takeSilentToolAlert(worker);
+		const reason = silence ?? detectCheckInReason(worker);
 		if (!reason) return;
-		board.markCheckIn(worker.id);
 		const goal = board.getGoal(worker.goalId);
-		const checkInPrompt = formatWorkerCheckIn(worker, goal, reason);
 		const ctx = lastCtx;
 
 		const escalateToCoordinator = (evaluatorNote?: string) => {
@@ -225,6 +222,13 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 		logger.log("checkin_triggered", { workerId: worker.id, goalId: worker.goalId, reason });
 
+		if (silence) {
+			escalateToCoordinator("Silence alone does not prove a hang. Steering queues behind active calls; it cannot interrupt them.");
+			return;
+		}
+
+		board.markCheckIn(worker.id);
+		const checkInPrompt = formatWorkerCheckIn(worker, goal, reason);
 		if (!ctx) {
 			escalateToCoordinator();
 			return;
@@ -272,8 +276,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			simultanEnabled: enabled,
 		});
 		if (!enabled) {
-			board.enqueueQuestion(req);
-			void maybeOpenDialog(ctx, false);
+			req.resolve("Simultan is off.");
 			return;
 		}
 		const item = board.enqueueAssistantQuestion(req);
@@ -366,6 +369,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	}
 
 	async function maybeOpenDialog(ctx: ExtensionContext | null, force: boolean) {
+		if (!enabled) return;
 		const c = ctx ?? lastCtx;
 		if (!c || c.mode !== "tui" || dialogOpen) return;
 		const first = force ? board.peekDialog() : board.peekAutoDialog();
@@ -496,16 +500,36 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const newlyFinished = board.unhandedFinishedWorkersForGoal(goal.id);
 		if (newlyFinished.length === 0) return;
 		if (board.startGoalCheck(goal, newlyFinished, enabled)) {
-			launchWorker(ctx, {
-				goalId: goal.id,
-				phase: "verifying",
-				role: "advisor",
-				title: "Independent goal check",
-				task: `Verify the delivery against approved tasks. Do not edit files.\n${newlyFinished.map(w => w.task).join("\n")}\n${formatGoalHandoff(goal, newlyFinished, board)}`,
-			});
+			const reviewSteps = goal.pendingReviewSteps;
+			goal.pendingReviewSteps = undefined;
+			const delivery = formatGoalHandoff(goal, newlyFinished, board);
+			if (reviewSteps && reviewSteps.length > 0) {
+				for (const step of reviewSteps) {
+					launchWorker(ctx, {
+						goalId: goal.id,
+						phase: "verifying",
+						role: "advisor",
+						title: step.title,
+						task: `${step.task}\n\nDo not edit files.\n\nDelivery to verify:\n${delivery}`,
+					});
+				}
+			} else {
+				launchWorker(ctx, {
+					goalId: goal.id,
+					phase: "verifying",
+					role: "advisor",
+					title: "Independent goal check",
+					task: `Verify the delivery against approved tasks. Do not edit files.\n${newlyFinished.map(w => w.task).join("\n")}\n${delivery}`,
+				});
+			}
 			return;
 		}
 		board.markWorkersHandedOff(newlyFinished);
+
+		if (newlyFinished.every(w => w.status === "stopped")) {
+			board.setGoalPhase(goal.id, "done");
+			return;
+		}
 
 		const handoffText = formatGoalHandoff(goal, newlyFinished, board);
 		logger.log("goal_handoff", { goalId: goal.id, phase: goal.phase, handoffText });
@@ -535,16 +559,21 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		proposedSteps: ProposedStep[],
 		choice: GoDecision,
 	) {
+		if (!enabled) return;
 		const goal = board.getGoal(goalId);
 		if (!goal) return;
 
 		if (choice.action === "cancel") {
+			goal.pendingReviewSteps = undefined;
+			goal.needsGoalCheck = false;
 			board.setGoalPhase(goal.id, "done", "Cancelled before code changes.");
 			ctx.ui.notify(`Goal ${goal.id} cancelled before code changes.`, "info");
 			return;
 		}
 
 		if (choice.action === "explore_more") {
+			goal.pendingReviewSteps = undefined;
+			goal.needsGoalCheck = false;
 			board.setGoalPhase(goal.id, "explore");
 			launchWorker(ctx, {
 				goalId: goal.id,
@@ -559,21 +588,52 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const findingsCtx = findings.map((f) => `- ${f}`).join("\n");
 
 		if (choice.action === "adjust") {
-			board.setGoalPhase(goal.id, "executing");
-			launchWorker(ctx, {
-				goalId: goal.id,
-				phase: "executing",
-				role: "worker",
-				title: goal.title,
-				task: `${goal.objective}\n\nExploration findings:\n${findingsCtx}\n\nDirector adjustment:\n${choice.instruction}`,
-			});
+			goal.pendingReviewSteps = undefined;
+			goal.needsGoalCheck = false;
+			board.setGoalPhase(goal.id, "explore");
+			const planSummary = proposedSteps.map((s) => `- [${s.role}] ${s.title}: ${s.task}`).join("\n");
+			const msg = [
+				`[Simultan Go adjustment] Goal ${goal.id} ("${goal.title}")`,
+				`Director requested plan changes before execution: ${choice.instruction}`,
+				planSummary ? `Previous proposed steps:\n${planSummary}` : "",
+				"Revise the plan and call request_go again before starting code edits.",
+			].filter(Boolean).join("\n\n");
+			pi.sendMessage(
+				{
+					customType: "simultan-go-adjust",
+					content: msg,
+					display: false,
+				},
+				{ triggerTurn: true, deliverAs: "followUp" },
+			);
+			ctx.ui.notify(`Plan adjustment sent to coordinator for Goal ${goal.id}.`, "info");
 			return;
 		}
 
 		// choice.action === "run"
-		goal.needsGoalCheck = choice.withGoalCheck;
+		const { execution, review } = splitGoSteps(proposedSteps);
+		if (execution.length === 0) return;
+
+		if (execution.every((step) => step.role === "advisor")) {
+			goal.pendingReviewSteps = undefined;
+			goal.needsGoalCheck = false;
+			board.setGoalPhase(goal.id, "verifying");
+			for (const step of execution) {
+				launchWorker(ctx, {
+					goalId: goal.id,
+					phase: "verifying",
+					role: step.role,
+					title: step.title,
+					task: `${step.task}\n\nRelevant exploration findings:\n${findingsCtx}`,
+				});
+			}
+			return;
+		}
+
+		goal.pendingReviewSteps = review.length > 0 ? review : undefined;
+		goal.needsGoalCheck = review.length === 0 && choice.withGoalCheck;
 		board.setGoalPhase(goal.id, "executing");
-		for (const step of proposedSteps) {
+		for (const step of execution) {
 			launchWorker(ctx, {
 				goalId: goal.id,
 				phase: "executing",
@@ -604,6 +664,9 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					description: "explore = read-only exploration before Go-dialog; execute = direct work; verifying = advisor goal check",
 				}),
 			),
+			yieldToWorkers: Type.Optional(Type.Boolean({
+				description: "Set true on every dispatch in the final batch when only waiting remains. Omit if you need another turn before workers finish.",
+			})),
 			goalId: Type.Optional(Type.Number({ description: "Attach to an existing active (not done) Goal ID if part of an ongoing goal" })),
 			goalTitle: Type.Optional(
 				Type.String({
@@ -619,6 +682,19 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				: params.phase === "verifying"
 					? "verifying"
 					: "executing";
+
+			if (phase === "executing") {
+				const blocked = board.pendingApprovalForGoal({
+					goalId: params.goalId,
+					title: params.goalTitle ?? params.title,
+				});
+				if (blocked) {
+					const waitFor = blocked.kind === "go" ? "Go approval" : "a director decision";
+					throw new Error(
+						`Goal ${blocked.goal.id} ("${blocked.goal.title}") requires ${waitFor} before executing. Wait for the dialog outcome or call request_go first.`,
+					);
+				}
+			}
 
 			const { goalId, worker } = launchWorker(ctx, {
 				goalId: params.goalId,
@@ -638,6 +714,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					},
 				],
 				details: { goalId, workerId: worker.id, role, phase, title: worker.title },
+				terminate: params.yieldToWorkers === true,
 			};
 		},
 		renderCall(args, theme) {
@@ -650,7 +727,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				0,
 			);
 		},
-		renderResult(result, _options, theme) {
+		renderResult(result, _options, theme, context) {
+			if (context.isError) {
+				const message = result.content[0];
+				return new Text(theme.fg("error", message?.type === "text" ? message.text : "Dispatch blocked."), 0, 0);
+			}
 			const d = result.details as { workerId?: number; goalId?: number } | undefined;
 			const label = d?.workerId ? `Started #${d.workerId} (Goal ${d.goalId}) in background` : "Started in background";
 			return new Text(theme.fg("dim", label), 0, 0);
@@ -675,7 +756,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					title: Type.String({ description: "Short 3-6 word title" }),
 					task: Type.String({ description: "Clear task instruction citing exact files" }),
 				}),
-				{ description: "Proposed implementation steps (default to 1 worker when editing the same files)" },
+				{ minItems: 1, description: "Proposed implementation steps (default to 1 worker when editing the same files; any advisor steps run automatically after workers finish)" },
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -683,6 +764,9 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const goal = board.getGoal(params.goalId);
 			if (!goal) {
 				return { content: [{ type: "text", text: `Goal ${params.goalId} not found.` }], details: {} };
+			}
+			if (params.proposedSteps.length === 0) {
+				throw new Error("Provide at least one proposed step for request_go.");
 			}
 
 			const steps: ProposedStep[] = params.proposedSteps.map((s) => ({
@@ -718,7 +802,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				0,
 			);
 		},
-		renderResult(result, _options, theme) {
+		renderResult(result, _options, theme, context) {
+			if (context.isError) {
+				const message = result.content[0];
+				return new Text(theme.fg("error", message?.type === "text" ? message.text : "Go dialog rejected."), 0, 0);
+			}
 			const d = result.details as { goalId?: number; title?: string } | undefined;
 			const msg = d?.goalId ? "Ready in dialog (Ctrl+Q if typing)" : "Goal not found";
 			return new Text(theme.fg("dim", msg), 0, 0);
@@ -729,7 +817,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		name: "steer_worker",
 		label: "Steer Worker",
 		description:
-			"Send a new instruction, correction, or extra context directly to a running worker without waiting for it to finish.",
+			"Queue an instruction for a running worker after its current turn. Does not interrupt active tools.",
 		defaultActive: false,
 		parameters: Type.Object({
 			workerId: Type.Number({ description: "Numeric ID of the active worker (e.g. 1, 2)" }),
@@ -745,16 +833,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				};
 			}
 
-			await target.steer(params.message);
-
+			const disposition = await target.steer(params.message);
+			const status = formatSteerStatus(target, disposition);
 			return {
-				content: [
-					{
-						type: "text",
-						text: `Steered #${target.id} (${target.role}: "${target.title}") immediately.`,
-					},
-				],
-				details: { workerId: target.id, title: target.title },
+				content: [{ type: "text", text: status }],
+				details: { workerId: target.id, title: target.title, disposition },
 			};
 		},
 		renderCall(args, theme) {
@@ -765,9 +848,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			);
 		},
 		renderResult(result, _options, theme) {
-			const d = result.details as { workerId?: number; title?: string } | undefined;
-			const msg = d?.workerId ? `Sent directly to #${d.workerId} ("${d.title ?? ""}")` : "Worker is no longer running";
-			return new Text(theme.fg("dim", msg), 0, 0);
+			const message = result.content[0];
+			return new Text(theme.fg("dim", message?.type === "text" ? message.text : ""), 0, 0);
 		},
 	});
 
@@ -784,11 +866,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			if (!target || !target.abort) {
 				return {
 					content: [{ type: "text", text: `Worker #${params.workerId} is not currently active.` }],
-					details: {},
+					details: {} as { workerId?: number; title?: string },
 				};
 			}
 
-			await target.abort();
+			if ((await stopWorkers([target])).length) throw new Error(`Could not confirm stop for #${target.id}.`);
 			return {
 				content: [{ type: "text", text: `Stopped #${target.id} (${target.title}).` }],
 				details: { workerId: target.id, title: target.title },
@@ -797,10 +879,9 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		renderCall(args, theme) {
 			return new Text(`${theme.fg("warning", "■")} ${theme.fg("text", `Stopping #${args.workerId}`)}`, 0, 0);
 		},
-		renderResult(result, _options, theme) {
-			const d = result.details as { workerId?: number; title?: string } | undefined;
-			const msg = d?.workerId ? `Stopped #${d.workerId} ("${d.title ?? ""}")` : "Not active";
-			return new Text(theme.fg("dim", msg), 0, 0);
+		renderResult(result, _options, theme, context) {
+			const message = result.content[0];
+			return new Text(theme.fg(context.isError ? "error" : "dim", message?.type === "text" ? message.text : ""), 0, 0);
 		},
 	});
 
@@ -1100,14 +1181,14 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		if (shortcut.action === "steer") {
 			const target = board.getWorker(shortcut.workerId);
 			if (target?.steer) {
-				void target.steer(shortcut.message);
+				const disposition = await target.steer(shortcut.message);
 				appendCard({
 					kind: "steer",
 					goalId: target.goalId,
 					workerId: target.id,
 					role: target.role,
 					title: target.title,
-					body: shortcut.message,
+					body: `${formatSteerStatus(target, disposition)}\n${shortcut.message}`,
 				});
 				return { action: "handled" };
 			}
@@ -1152,6 +1233,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		lastCtx = ctx;
+		lastStatus = null;
 		config = loadSimultanConfig(ctx.cwd, getAgentDir());
 		enabled = config.enabledByDefault;
 		logger = new SessionLogger(getAgentDir(), ctx.cwd, config.logging);
@@ -1175,7 +1257,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			clearInterval(tickTimer);
 			tickTimer = null;
 		}
-		await Promise.allSettled(board.activeWorkers().map((w) => w.abort?.()));
+		const failed = await stopWorkers(board.activeWorkers());
+		if (failed.length) logger.log("stop_failed", { workerIds: failed.map(w => w.id) });
 	});
 
 	pi.registerShortcut("ctrl+q", {
@@ -1262,21 +1345,40 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			enabled = cmd === "on" ? true : cmd === "off" ? false : !enabled;
 			logger.log("mode_changed", { enabled });
 			if (!enabled) {
-				for (const q of board.pendingAssistantQuestions()) {
-					board.escalateAssistantQuestion(q.workerId);
+				const clearedDialogs = board.clearPendingDialogs();
+				const active = board.activeWorkers();
+				const failed = active.length > 0 ? await stopWorkers(active) : [];
+				if (failed.length) {
+					logger.log("stop_failed", { workerIds: failed.map((w) => w.id), source: "simultan_off" });
 				}
+				pi.appendEntry(MODE_ENTRY_TYPE, { enabled });
+				applyToolLoadout(false);
+				syncStatus(ctx);
+				syncWidget(ctx);
+				if (failed.length > 0) {
+					const ids = failed.map((w) => `#${w.id}`).join(", ");
+					ctx.ui.notify(
+						`Simultan OFF — standard Pi tools restored. Stopped ${active.length - failed.length}/${active.length}; unconfirmed: ${ids}.`,
+						"error",
+					);
+				} else {
+					const cleaned = [
+						active.length > 0 ? `${active.length} ${active.length === 1 ? "worker" : "workers"} stopped` : "",
+						clearedDialogs > 0 ? `${clearedDialogs} pending ${clearedDialogs === 1 ? "dialog" : "dialogs"} cleared` : "",
+					].filter(Boolean).join(", ");
+					ctx.ui.notify(
+						`Simultan OFF — standard Pi tools restored immediately.${cleaned ? ` (${cleaned}.)` : ""}`,
+						"info",
+					);
+				}
+				return;
 			}
 			pi.appendEntry(MODE_ENTRY_TYPE, { enabled });
-			applyToolLoadout(enabled);
+			applyToolLoadout(true);
 			syncStatus(ctx);
 			syncWidget(ctx);
-			if (!enabled && board.pendingDialogCount() > 0) {
-				void maybeOpenDialog(ctx, false);
-			}
 			ctx.ui.notify(
-				enabled
-					? "Simultan ON — chat is coordinator, workers run in parallel in the background."
-					: "Simultan OFF — standard Pi tools restored immediately.",
+				"Simultan ON — chat is coordinator, workers run in parallel in the background.",
 				"info",
 			);
 		},
@@ -1305,7 +1407,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					ctx.ui.notify("No active workers to stop.", "info");
 					return;
 				}
-				await Promise.allSettled(active.map((w) => w.abort?.()));
+				const failed = await stopWorkers(active);
+				if (failed.length) {
+					const ids = failed.map(w => `#${w.id}`).join(", ");
+					ctx.ui.notify(`Stopped ${active.length - failed.length}/${active.length}. Unconfirmed: ${ids}. Still active: ${board.activeWorkers().length}.`, "error");
+					return;
+				}
 				ctx.ui.notify(`Stopped ${active.length} ${active.length === 1 ? "worker" : "workers"}.`, "info");
 				return;
 			}
@@ -1316,7 +1423,10 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				ctx.ui.notify(`No active worker #${target} found.`, "warning");
 				return;
 			}
-			await w.abort();
+			if ((await stopWorkers([w])).length) {
+				ctx.ui.notify(`Could not confirm stop for #${w.id}.`, "error");
+				return;
+			}
 			ctx.ui.notify(`Stopped #${w.id} (${w.title}).`, "info");
 		},
 	});

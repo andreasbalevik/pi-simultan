@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import type { Model } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
 	createCodemodeExtension,
@@ -18,6 +18,7 @@ import {
 	type RoleName,
 	type SimultanConfig,
 } from "./config.ts";
+import { runWorkerSession } from "./worker-lifecycle.ts";
 import type { LogFn } from "./logger.ts";
 import {
 	type CheckInVerdict,
@@ -270,8 +271,6 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 	const thinkingLevel = roleCfg.thinkingLevel ?? roleDef.defaultThinking;
 	const worker = board.addWorker({ goalId, phase, role, thinkingLevel, title, task });
 
-	let stoppedByUser = false;
-
 	const run = async () => {
 		let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
 		let unsubscribe: (() => void) | undefined;
@@ -285,8 +284,9 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 			cost: 0,
 		};
 
-		try {
+		const prepare = async (signal: AbortSignal, record: (message: AssistantMessage) => void) => {
 			const modelRuntime = await getSharedModelRuntime();
+			signal.throwIfAborted();
 			const requestedModel = await resolveConfiguredModel(roleCfg.model, ctx);
 			const model = requestedModel
 				? (modelRuntime.getModel(requestedModel.provider, requestedModel.id) ?? requestedModel)
@@ -312,6 +312,7 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				],
 			});
 			await resourceLoader.reload();
+			signal.throwIfAborted();
 
 			const created = await createAgentSession({
 				cwd: ctx.cwd,
@@ -325,18 +326,12 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				sessionManager: SessionManager.inMemory(ctx.cwd),
 			});
 			session = created.session;
+			signal.throwIfAborted();
 
 			worker.steer = async (message: string) => {
-				if (!session) return;
-				onLog?.("worker_steer", { workerId: worker.id, goalId, role, message });
-				await session.steer(message);
-				board.updateActivity(worker.id, `new message: ${truncate(message, 30)}`);
-			};
-
-			worker.abort = async () => {
-				stoppedByUser = true;
-				if (!session) return;
-				await session.abort();
+				const disposition = await created.session.steer(message);
+				onLog?.("worker_steer", { workerId: worker.id, goalId, role, message, disposition });
+				return disposition;
 			};
 
 			onLog?.("worker_started", {
@@ -351,15 +346,19 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 			});
 
 			unsubscribe = session.subscribe((event: any) => {
-				if (event.type === "tool_execution_start") {
+				if (event.type === "agent_start" && signal.aborted) {
+					// A stop during prompt preflight can precede Pi creating the active run.
+					created.session.agent.abort();
+				} else if (event.type === "tool_execution_start") {
 					onLog?.("worker_tool_start", {
+						toolCallId: event.toolCallId,
 						workerId: worker.id,
 						goalId,
 						role,
 						toolName: event.toolName,
 						args: event.args,
 					});
-					board.recordToolStep(worker.id, describeToolActivity(event.toolName, event.args, ctx.cwd), event.toolName);
+					board.recordToolStep(worker.id, describeToolActivity(event.toolName, event.args, ctx.cwd), event);
 					const filePath = typeof event.args?.path === "string" ? event.args.path : undefined;
 					if (filePath && (event.toolName === "read" || event.toolName === "edit" || event.toolName === "write")) {
 						const isEdit = event.toolName === "edit" || event.toolName === "write";
@@ -370,8 +369,11 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 						}
 					}
 					onProgressCheck(worker);
+				} else if (event.type === "tool_execution_update") {
+					board.recordToolUpdate(worker.id, event.toolCallId);
 				} else if (event.type === "tool_execution_end") {
 					onLog?.("worker_tool_end", {
+						toolCallId: event.toolCallId,
 						workerId: worker.id,
 						goalId,
 						role,
@@ -379,16 +381,14 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 						isError: Boolean(event.isError),
 						result: event.result,
 					});
-					board.clearCurrentTool(worker.id);
-					if (worker.status === "running") {
-						board.updateActivity(worker.id, "thinking…");
-					}
+					board.finishTool(worker.id, event.toolCallId);
 				} else if (event.type === "message_start" && event.message?.role === "assistant") {
 					if (worker.status === "running") {
 						board.updateActivity(worker.id, "thinking…");
 					}
 				} else if (event.type === "message_end" && event.message) {
 					const msg = event.message;
+					if (msg.role === "assistant") record(msg);
 					onLog?.("worker_message", {
 						workerId: worker.id,
 						goalId,
@@ -416,21 +416,11 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 			});
 
 			board.updateActivity(worker.id, "working…");
-			await session.prompt(task);
+			return session;
+		};
 
-			if (stoppedByUser) {
-				board.finishWorker(worker.id, "stopped");
-			} else {
-				const finalText = session.getLastAssistantText()?.trim() || "(No text response returned)";
-				board.finishWorker(worker.id, "done", finalText);
-			}
-		} catch (err) {
-			if (stoppedByUser) {
-				board.finishWorker(worker.id, "stopped");
-			} else {
-				const msg = err instanceof Error ? err.message : String(err);
-				board.finishWorker(worker.id, "error", msg);
-			}
+		try {
+			await runWorkerSession(board, worker, prepare);
 		} finally {
 			if (gitBefore) {
 				const gitAfter = snapshotGitDirtyFiles(ctx.cwd);
@@ -454,7 +444,6 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 			unsubscribe?.();
 			session?.dispose();
 			worker.steer = undefined;
-			worker.abort = undefined;
 			onWorkerFinished(worker);
 		}
 	};

@@ -15,6 +15,8 @@ import {
 	CHECKIN_TOOL_STUCK_MS,
 	describeBashActivity,
 	detectCheckInReason,
+	formatSteerStatus,
+	takeSilentToolAlert,
 	diffGitDirtyFiles,
 	formatCompactTokens,
 	formatGoalHandoff,
@@ -26,6 +28,7 @@ import {
 	parseQuickShortcut,
 	shouldDirectSteerCheckIn,
 	snapshotGitDirtyFiles,
+	splitGoSteps,
 	TeamBoard,
 	workerStatusLabel,
 } from "../src/team-board.ts";
@@ -601,24 +604,48 @@ describe("TeamBoard", () => {
 		assert.equal(fs.readFileSync(match[1], "utf8"), huge);
 	});
 
-	it("detects hanging tools, gates direct check-in steers with stalemate limit, and formats live tokens", () => {
+	it("alerts once per silent interval even after three checks and a parallel call finishing", () => {
 		const board = new TeamBoard();
 		const g = board.ensureGoal({ title: "Media", objective: "Audit", phase: "explore", needsGoalCheck: false });
 		const w = board.addWorker({ goalId: g.id, role: "worker", title: "Audit", task: "audit" });
 		const t0 = w.startedAt;
 
-		// Single hanging bash tool triggers check-in after CHECKIN_TOOL_STUCK_MS
-		board.recordToolStep(w.id, "running: node audit.mjs", "bash", t0 + 1_000);
-		assert.equal(detectCheckInReason(w, t0 + 1_000 + CHECKIN_TOOL_STUCK_MS - 1_000), null);
-		const stuckReason = detectCheckInReason(w, t0 + 1_000 + CHECKIN_TOOL_STUCK_MS);
-		assert.match(stuckReason ?? "", /Tool "bash" running for 1m30s/);
+		const slow = { toolName: "bash", toolCallId: "slow" };
+		board.recordToolStep(w.id, "build", slow, t0);
+		board.recordToolStep(w.id, "quick", { ...slow, toolCallId: "fast" }, t0);
+		board.finishTool(w.id, "fast");
+		for (let i = 0; i < 3; i++) board.markCheckIn(w.id, t0 + i);
 
-		// Hanging tools & outside edits escalate to coordinator rather than direct-steering
-		assert.equal(shouldDirectSteerCheckIn(w, stuckReason ?? ""), false);
+		const deadline = t0 + CHECKIN_TOOL_STUCK_MS;
+		assert.equal(takeSilentToolAlert(w, deadline - 1), null);
+		assert.match(takeSilentToolAlert(w, deadline), /Tool "bash" running for 1m30s/);
+		assert.equal(takeSilentToolAlert(w, deadline + 1), null);
+
+		board.recordToolUpdate(w.id, "slow", deadline + 2);
+		assert.equal(takeSilentToolAlert(w, deadline + CHECKIN_TOOL_STUCK_MS), null);
+		assert.match(takeSilentToolAlert(w, deadline + CHECKIN_TOOL_STUCK_MS + 2), /no update for 1m30s/);
+		board.finishTool(w.id, "slow");
+		assert.equal(takeSilentToolAlert(w, deadline + 2 * CHECKIN_TOOL_STUCK_MS), null);
+	});
+
+	it("reports steering as queued without interrupting tools and ignores human waits", () => {
+		const board = new TeamBoard();
+		const w = board.addWorker({ goalId: 1, role: "worker", title: "Audit", task: "audit" });
+		const t0 = w.startedAt;
+		board.recordToolStep(w.id, "run", { toolName: "bash", toolCallId: "a" }, t0);
+		assert.match(formatSteerStatus(w, "queued"), /Queued for #1.*active: bash.*not interrupted/);
+		assert.match(formatSteerStatus(w, "handled"), /handled by an extension/);
+		board.finishTool(w.id, "a");
+		assert.doesNotMatch(formatSteerStatus(w, "queued"), /bash/);
+		board.recordToolStep(w.id, "ask", { toolName: "ask_assistant", toolCallId: "b" }, t0);
+		assert.equal(takeSilentToolAlert(w, t0 + CHECKIN_TOOL_STUCK_MS), null);
+	});
+
+	it("limits direct check-in steers and formats live tokens", () => {
+		const board = new TeamBoard();
+		const w = board.addWorker({ goalId: 1, role: "worker", title: "Audit", task: "audit" });
+		const t0 = w.startedAt;
 		assert.equal(shouldDirectSteerCheckIn(w, "Edited file outside project (/etc/hosts)"), false);
-
-		// Clearing tool resets stuck check; tactical drift direct-steers up to stalemate limit
-		board.clearCurrentTool(w.id);
 		assert.equal(detectCheckInReason(w, t0 + 1_000 + CHECKIN_TOOL_STUCK_MS), null);
 		assert.equal(shouldDirectSteerCheckIn(w, "Many tool steps (18 steps) without finishing"), true);
 		w.directSteerCount = CHECKIN_STALEMATE_LIMIT;
@@ -631,6 +658,95 @@ describe("TeamBoard", () => {
 		assert.equal(formatCompactTokens(1_460), "1.5k");
 		assert.equal(formatCompactTokens(142_500), "143k");
 		assert.equal(formatCompactTokens(4_627_894), "4.6M");
+	});
+
+	it("splits advisor steps after execution steps without duplicating review-only plans", () => {
+		const mixed = splitGoSteps([
+			{ role: "worker", title: "Build FAQ", task: "faq" },
+			{ role: "advisor", title: "Check FAQ", task: "review faq" },
+			{ role: "worker", title: "Add services", task: "services" },
+		]);
+		assert.deepEqual(mixed.execution.map((s) => s.title), ["Build FAQ", "Add services"]);
+		assert.deepEqual(mixed.review.map((s) => s.title), ["Check FAQ"]);
+
+		const reviewOnly = splitGoSteps([
+			{ role: "advisor", title: "Audit typography", task: "audit" },
+		]);
+		assert.deepEqual(reviewOnly.execution.map((s) => s.title), ["Audit typography"]);
+		assert.deepEqual(reviewOnly.review, []);
+	});
+
+	it("blocks execution while Go or a goal decision is pending, and keeps Go required after adjust", () => {
+		const board = new TeamBoard();
+		const goal = board.ensureGoal({ title: "Header logo", objective: "Balance logo", phase: "explore", needsGoalCheck: false });
+
+		assert.equal(board.pendingApprovalForGoal({ goalId: goal.id }), null);
+
+		const dec = board.enqueueDecisionDialog({
+			goalId: goal.id,
+			title: "Pick approach",
+			why: "Tradeoff",
+			options: [{ label: "A" }, { label: "B" }],
+			recommendation: "A",
+			resolve() {},
+		});
+		assert.equal(board.pendingApprovalForGoal({ goalId: goal.id })?.kind, "decision");
+		assert.equal(board.pendingApprovalForGoal({ title: "Header logo" })?.kind, "decision");
+		assert.equal(board.pendingApprovalForGoal({ title: "Other goal" }), null);
+
+		board.resolveDecision(dec.id, "A");
+		assert.equal(board.pendingApprovalForGoal({ goalId: goal.id }), null);
+
+		const go = board.enqueueGoDialog({
+			goalId: goal.id,
+			findings: ["Checked header.html"],
+			proposedSteps: [{ role: "worker", title: "Edit header", task: "edit" }],
+			resolve() {},
+		});
+		assert.equal(board.pendingApprovalForGoal({ goalId: goal.id })?.kind, "go");
+
+		board.resolveGo(go.id, { action: "adjust", instruction: "Keep h-auto" });
+		assert.equal(board.pendingApprovalForGoal({ goalId: goal.id })?.kind, "go");
+
+		const go2 = board.enqueueGoDialog({
+			goalId: goal.id,
+			findings: ["Checked header.html"],
+			proposedSteps: [{ role: "worker", title: "Edit header v2", task: "edit v2" }],
+			resolve() {},
+		});
+		board.resolveGo(go2.id, { action: "run", withGoalCheck: false });
+		assert.equal(board.pendingApprovalForGoal({ goalId: goal.id }), null);
+	});
+
+	it("starts planned review steps after successful execution and drops them on failure or clearPendingDialogs", () => {
+		const board = new TeamBoard();
+		const goal = board.ensureGoal({ title: "FAQ", objective: "Add FAQ", phase: "executing", needsGoalCheck: false });
+		goal.pendingReviewSteps = [{ role: "advisor", title: "Check FAQ", task: "verify faq" }];
+		const w = board.addWorker({ goalId: goal.id, role: "worker", title: "Build FAQ", task: "build" });
+		board.finishWorker(w.id, "done", "Built");
+
+		assert.equal(board.startGoalCheck(goal, [w], true), true);
+		assert.equal(goal.phase, "verifying");
+		assert.equal(goal.pendingReviewSteps?.length, 1);
+
+		const failedGoal = board.ensureGoal({ title: "Prices", objective: "Update prices", phase: "executing", needsGoalCheck: false });
+		failedGoal.pendingReviewSteps = [{ role: "advisor", title: "Check prices", task: "verify" }];
+		const fw = board.addWorker({ goalId: failedGoal.id, role: "worker", title: "Edit", task: "edit" });
+		board.finishWorker(fw.id, "error", "build failed");
+
+		assert.equal(board.startGoalCheck(failedGoal, [fw], true), false);
+		assert.equal(failedGoal.pendingReviewSteps, undefined);
+
+		const pending = board.ensureGoal({ title: "Logo", objective: "Fix logo", phase: "explore", needsGoalCheck: false });
+		board.enqueueGoDialog({
+			goalId: pending.id,
+			findings: ["F"],
+			proposedSteps: [{ role: "worker", title: "Fix", task: "fix" }],
+			resolve() {},
+		});
+		assert.equal(board.clearPendingDialogs(), 1);
+		assert.equal(board.pendingDialogCount(), 0);
+		assert.equal(pending.phase, "explore");
 	});
 });
 

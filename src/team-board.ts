@@ -92,6 +92,8 @@ export interface GoalRecord {
 	objective: string;
 	phase: GoalPhase;
 	needsGoalCheck: boolean;
+	requiresGo?: boolean;
+	pendingReviewSteps?: ProposedStep[];
 	createdAt: number;
 	finishedAt?: number;
 	summary?: string;
@@ -108,8 +110,7 @@ export interface WorkerRecord {
 	status: WorkerStatus;
 	activity: string;
 	toolCount: number;
-	currentTool?: string;
-	currentToolStartedAt?: number;
+	activeTools: Map<string, { name: string; startedAt: number; lastUpdateAt: number; alerted: boolean }>;
 	totalTokens?: number;
 	directSteerCount?: number;
 	recentSteps: string[];
@@ -124,7 +125,7 @@ export interface WorkerRecord {
 	handedOff?: boolean;
 	summary?: string;
 	error?: string;
-	steer?: (message: string) => Promise<void> | void;
+	steer?: (message: string) => Promise<"queued" | "handled">;
 	abort?: () => Promise<void> | void;
 }
 
@@ -238,6 +239,7 @@ export class TeamBoard {
 			status: "running",
 			activity: "starting…",
 			toolCount: 0,
+			activeTools: new Map(),
 			recentSteps: [],
 			outsideEditPaths: new Set(),
 			checkInCount: 0,
@@ -291,14 +293,13 @@ export class TeamBoard {
 		this.emit();
 	}
 
-	recordToolStep(workerId: number, activity: string, toolName?: string, now = Date.now()): void {
+	recordToolStep(workerId: number, activity: string, tool?: { toolCallId: string; toolName: string }, now = Date.now()): void {
 		const w = this.workers.get(workerId);
 		if (!w || (w.status !== "running" && w.status !== "waiting")) return;
 		w.toolCount += 1;
 		w.activity = activity;
-		if (toolName) {
-			w.currentTool = toolName;
-			w.currentToolStartedAt = now;
+		if (tool) {
+			w.activeTools.set(tool.toolCallId, { name: tool.toolName, startedAt: now, lastUpdateAt: now, alerted: false });
 		}
 		w.recentSteps.push(activity);
 		if (w.recentSteps.length > 8) {
@@ -307,11 +308,17 @@ export class TeamBoard {
 		this.emit();
 	}
 
-	clearCurrentTool(workerId: number): void {
+	recordToolUpdate(workerId: number, toolCallId: string, now = Date.now()): void {
+		const tool = this.workers.get(workerId)?.activeTools.get(toolCallId);
+		if (!tool) return;
+		tool.lastUpdateAt = now;
+		tool.alerted = false;
+	}
+
+	finishTool(workerId: number, toolCallId: string): void {
 		const w = this.workers.get(workerId);
-		if (!w || (w.currentTool === undefined && w.currentToolStartedAt === undefined)) return;
-		w.currentTool = undefined;
-		w.currentToolStartedAt = undefined;
+		if (!w?.activeTools.delete(toolCallId)) return;
+		if (w.status === "running") w.activity = w.activeTools.values().next().value?.name ?? "thinking…";
 		this.emit();
 	}
 
@@ -339,9 +346,13 @@ export class TeamBoard {
 	}
 
 	startGoalCheck(goal: GoalRecord, finished: WorkerRecord[], enabled: boolean): boolean {
-		if (goal.phase !== "executing" || !goal.needsGoalCheck) return false;
+		const hasReviewSteps = (goal.pendingReviewSteps?.length ?? 0) > 0;
+		if (goal.phase !== "executing" || (!goal.needsGoalCheck && !hasReviewSteps)) return false;
 		goal.needsGoalCheck = false;
-		if (!enabled || finished.some(w => w.status !== "done")) return false;
+		if (!enabled || finished.some(w => w.status !== "done")) {
+			goal.pendingReviewSteps = undefined;
+			return false;
+		}
 
 		this.setGoalPhase(goal.id, "verifying");
 		return true;
@@ -390,8 +401,7 @@ export class TeamBoard {
 		if (!w) return;
 		w.status = status;
 		w.finishedAt = Date.now();
-		w.currentTool = undefined;
-		w.currentToolStartedAt = undefined;
+		w.activeTools.clear();
 		if (status === "done") {
 			w.summary = detail;
 			w.activity = "done";
@@ -600,9 +610,54 @@ export class TeamBoard {
 		};
 
 		goal.phase = "awaiting_go";
+		goal.requiresGo = true;
 		this.dialogQueue.push(item);
 		this.emit();
 		return item;
+	}
+
+	pendingApprovalForGoal(input: { goalId?: number; title?: string }): { goal: GoalRecord; kind: "go" | "decision" } | null {
+		const candidates: GoalRecord[] = [];
+		if (input.goalId !== undefined) {
+			const exact = this.goals.get(input.goalId);
+			if (exact) candidates.push(exact);
+		}
+		const normalized = input.title?.trim().toLowerCase();
+		if (normalized) {
+			for (const g of this.goals.values()) {
+				if (g.phase !== "done" && g.title.trim().toLowerCase() === normalized && !candidates.includes(g)) {
+					candidates.push(g);
+				}
+			}
+		}
+
+		for (const goal of candidates) {
+			if (goal.phase === "awaiting_go" || goal.requiresGo) {
+				return { goal, kind: "go" };
+			}
+			const pending = this.dialogQueue.find(
+				(d) => d.goalId === goal.id && (d.kind === "go" || d.kind === "decision"),
+			);
+			if (pending) {
+				return { goal, kind: pending.kind === "go" ? "go" : "decision" };
+			}
+		}
+		return null;
+	}
+
+	clearPendingDialogs(): number {
+		const cleared = this.dialogQueue.length + this.assistantQuestions.size;
+		this.dialogQueue = [];
+		this.assistantQuestions.clear();
+		for (const goal of this.goals.values()) {
+			if (goal.phase === "awaiting_go") {
+				goal.phase = "explore";
+			}
+			goal.pendingReviewSteps = undefined;
+			goal.needsGoalCheck = false;
+		}
+		if (cleared > 0) this.emit();
+		return cleared;
 	}
 
 	peekDialog(): PendingDialog | undefined {
@@ -690,6 +745,19 @@ export class TeamBoard {
 					: choice.action === "adjust"
 						? `Adjust plan: ${choice.instruction}`
 						: "Cancelled";
+
+		const goal = this.goals.get(item.goalId);
+		if (goal) {
+			if (choice.action === "run") {
+				goal.requiresGo = false;
+				if (goal.phase === "awaiting_go") goal.phase = "executing";
+			} else if (choice.action === "cancel") {
+				goal.requiresGo = false;
+				if (goal.phase === "awaiting_go") goal.phase = "done";
+			} else if (goal.phase === "awaiting_go") {
+				goal.phase = "explore";
+			}
+		}
 
 		const decision: TeamDecision = {
 			id: this.nextDecisionId++,
@@ -891,6 +959,16 @@ export function formatGoalHandoff(
 	return lines.join("\n").trim();
 }
 
+export function splitGoSteps(steps: ProposedStep[]): { execution: ProposedStep[]; review: ProposedStep[] } {
+	if (!steps.some((step) => step.role !== "advisor")) {
+		return { execution: [...steps], review: [] };
+	}
+	return {
+		execution: steps.filter((step) => step.role !== "advisor"),
+		review: steps.filter((step) => step.role === "advisor"),
+	};
+}
+
 export function phaseLabel(phase: GoalPhase): string {
 	switch (phase) {
 		case "explore":
@@ -956,7 +1034,26 @@ export const CHECKIN_TOOL_STUCK_MS = 90_000;
 export const CHECKIN_MAX_PER_WORKER = 3;
 export const CHECKIN_STALEMATE_LIMIT = 2;
 
-/** Detects when a running worker likely needs a quick check-in to prevent drift, hangs, or spinning. */
+export function takeSilentToolAlert(worker: WorkerRecord, now = Date.now()): string | null {
+	if (worker.status !== "running") return null;
+	const alerts: string[] = [];
+
+	for (const tool of worker.activeTools.values()) {
+		if (tool.name === "ask_assistant" || tool.alerted || now - tool.lastUpdateAt < CHECKIN_TOOL_STUCK_MS) continue;
+		tool.alerted = true;
+		alerts.push(`Tool "${tool.name}" running for ${formatElapsed(tool.startedAt, now)}, no update for ${formatElapsed(tool.lastUpdateAt, now)}`);
+	}
+
+	return alerts.join("; ") || null;
+}
+
+export function formatSteerStatus(worker: WorkerRecord, disposition: "queued" | "handled"): string {
+	if (disposition === "handled") return `Input for #${worker.id} handled by an extension.`;
+	const active = Array.from(worker.activeTools.values(), tool => tool.name).join(", ");
+	return `Queued for #${worker.id} after the current turn${active ? ` (active: ${active})` : ""}. Running tools are not interrupted.`;
+}
+
+/** Model-based checks have a separate budget from tool silence alerts. */
 export function detectCheckInReason(worker: WorkerRecord, now = Date.now()): string | null {
 	if (worker.status !== "running") return null;
 	if (worker.checkInCount >= CHECKIN_MAX_PER_WORKER) return null;
@@ -967,15 +1064,6 @@ export function detectCheckInReason(worker: WorkerRecord, now = Date.now()): str
 	if (worker.outsideEditPaths.size > 0) {
 		const paths = Array.from(worker.outsideEditPaths).slice(0, 3).join(", ");
 		return `Edited file outside project (${paths})`;
-	}
-
-	if (
-		worker.currentToolStartedAt !== undefined &&
-		worker.currentTool !== "ask_assistant" &&
-		now - worker.currentToolStartedAt >= CHECKIN_TOOL_STUCK_MS
-	) {
-		const toolLabel = worker.currentTool || "tool";
-		return `Tool "${toolLabel}" running for ${formatElapsed(worker.currentToolStartedAt, now)} without returning`;
 	}
 
 	if (

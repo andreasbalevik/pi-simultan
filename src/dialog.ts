@@ -8,6 +8,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { ROLE_DEFINITIONS } from "./config.ts";
+import { splitGoSteps } from "./team-board.ts";
 import type {
 	GoDecision,
 	PendingDecisionDialog,
@@ -258,10 +259,16 @@ async function showGoDialog(
 	board: TeamBoard,
 ): Promise<DialogOutcome> {
 	const queueCount = board.pendingDialogCount();
+	const { execution, review } = splitGoSteps(item.proposedSteps);
 	const stepWord = item.proposedSteps.length === 1 ? "step" : "steps";
+	const runLabel = review.length > 0
+		? `Run execution (${execution.length} + ${review.length} advisor after)`
+		: `Run execution (${item.proposedSteps.length} ${stepWord})`;
 	const options = [
-		{ id: "run", label: `Run execution (${item.proposedSteps.length} ${stepWord})` },
-		{ id: "run_check", label: "Run execution + quick goal check (advisor) afterwards" },
+		{ id: "run", label: runLabel },
+		...(review.length === 0 && execution.some((s) => s.role !== "advisor")
+			? [{ id: "run_check", label: "Run execution + quick goal check (advisor) afterwards" } as const]
+			: []),
 		{ id: "explore", label: "Explore more first (write what to check…)" },
 		{ id: "adjust", label: "Adjust plan (write your guidance…)" },
 		{ id: "cancel", label: "Cancel goal (do not edit code)" },
@@ -364,9 +371,11 @@ async function showGoDialog(
 			}
 			if (item.proposedSteps.length > 0) {
 				lines.push(`  ${theme.fg("muted", "Proposed plan:")}`);
-				for (const step of item.proposedSteps) {
+				const orderedSteps = [...execution, ...review];
+				for (const step of orderedSteps) {
 					const icon = ROLE_DEFINITIONS[step.role]?.icon ?? "🛠";
-					for (const w of wrapTextWithAnsi(theme.fg("text", `• ${icon} ${step.role}: ${step.title}`), innerW - 2)) {
+					const suffix = review.includes(step) ? " (after execution)" : "";
+					for (const w of wrapTextWithAnsi(theme.fg("text", `• ${icon} ${step.role}: ${step.title}${suffix}`), innerW - 2)) {
 						lines.push(`    ${w}`);
 					}
 				}
