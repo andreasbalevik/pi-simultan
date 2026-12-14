@@ -20,5 +20,17 @@ Du skal alltid være i kommando og aldri vente på at én oppgave blir ferdig f�
 - **Tydelige avklaringer uten avbrytelser:** Når en arbeider lurer på noe viktig eller et mål er klart for gjennomføring, får du en egen, tydelig dialog rettet mot akkurat den saken — aldri blandet i chatten, og aldri så den avbryter deg midt i en setning.
 - **Ryddig avslutning:** Når et mål er i mål, får du en kort og ærlig oppsummering av hva som faktisk ble levert, hva som er verifisert, og hva som eventuelt gjenstår.
 
+## Hvordan vi velger roller og fagstøtte
+
+[Purpose-driven agents](README.md#purpose-driven-agents) beskriver arbeidsformen. Koordinatoren ivaretar brukerens mål, også når hver agent har løst sin egen oppgave. Ved parallelle endringer må noen kontrollere samspillet. En Worker kan integrere delene, og en Advisor kan etterprøve resultatet. Vi trenger først en ny rolle hvis gjentatte problemer krever et eget ansvar, andre fullmakter eller andre verktøy.
+
+Vi bruker prinsippene som hjelp til å utforme korte instrukser, ikke som en leseliste for hver agent. Tre spørsmål er særlig nyttige når løsningen virker opplagt:
+
+- Hva observerte vi, og hva antok vi om årsaken?
+- Hva forteller uventet motstand om løsningen eller garantien vi må bevare?
+- Hvem får mer arbeid eller risiko hvis vi forenkler her?
+
+La en skill dekke et konkret kunnskapshull. Vi hentet råd om delt kode og regresjonstester fra `balevikit-developer` og `balevikit-junit` i `copilot-skill`, men lot språkspesifikke eksempler og regler som rollene allerede dekker, ligge. Før vi utvider fagstøtten, skal vi undersøke om agenten bruker den og om resultatet blir bedre. Se [måleplan og åpne funn](TESTING-RESULTS.md).
+
 ## Hovedprinsipp for videre arbeid
 Aldri bli et byråkratisk hinder. Velg alltid den enkleste løsningen som gir overblikk, fart og kvalitet — og bevis verdien i praksis før vi legger på flere funksjoner.

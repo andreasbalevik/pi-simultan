@@ -1,8 +1,32 @@
-# Testing results og åpne funn
+# Måleplan og åpne funn
 
-Samlet oversikt over funn fra live-økter, simultan-logger og friksjonsnotater. Oppdateres løpende — punkter som fikses eller ikke lenger er relevante flyttes eller fjernes i samme endring.
+## Neste steg: sammenlign fire versjoner med Pi Simultan Benchmark
 
----
+**Ingen sammenlignbare resultater ennå.** Vi samler målingene til slutt. Kjør også referanseversjonen på nytt. Resultater fra det gamle oppsettet skal ikke brukes som utgangspunkt.
+
+**Før første kjøring:** Versjon 0.2.0 av [Pi Simultan Benchmark](https://github.com/andreasbalevik/pi-simultan-benchmark) har versjonsvalg, venting på bakgrunnsarbeid og rapportering av teamforbruk. Dette er ikke verifisert i praksis. Ikke bruk installert Trialmark v0.1.0: den måler bare vanlig Pi. Bruk benchmarken ved siden av en pi-simultan-utsjekk med alle fire taggene. Velg de fire taggene nedenfor under `/simultan-benchmark` → **New experiment** → **Versions**. Kontroller at `team.json` og siste overlevering er med før tallene brukes. Første Go-plan per kjøring er forhåndsgodkjent ved bekreftelse; nye beslutninger stopper kjøringen.
+
+| Tagg | Commit | Hva vil vi lære sammenlignet med forrige rad? |
+|---|---|---|
+| v0.7.1 | `abb8aee` | Ny referanse med samme måleoppsett. |
+| v0.8.0 | `0e1593e` | Gir kortere, formålsstyrte instrukser like gode eller bedre leveranser med færre unødvendige avklaringer? |
+| v0.9.0 | `ec36f0e` | Bevarer teamet målet og grensene gjennom delegering, Go og kontroll? Oppdager det når delene virker hver for seg, men ikke sammen? |
+| v0.10.0 | `a7d0508` | Leser Worker `simultan-developer` når oppgaven trenger den? Fanger den flere feil uten å belaste enkle oppgaver? |
+
+### Slik sammenligner vi
+
+1. Bruk samme versjoner av Pi og benchmarken, scenario, startfiler, modell, tenkenivå og svar på like spørsmål. Start med et rent arbeidsområde per kjøring. Gjenta og varier rekkefølgen.
+2. Vurder krav, uønskede sideeffekter og respekt for mandatet først. Registrer også feil, tidsavbrudd og manglende svar. En grønn byggjobb eller `done` er ikke bevis på måloppnåelse.
+3. Mål deretter tid til samlet svar, ventetid i chatten, avbrytelser, tokens og kostnad. Ta med hovedsesjon, bakgrunnskoordinator og underagenter uten dobbelttelling. Merk manglende målinger som ukjente.
+4. Noter kjørings-ID, tagg, oppsett, resultat og begrensninger her. Sammenlign både naboversjoner og siste versjon mot referansen. Ikke publiser rå øktlogger.
+
+**Supplerende tilfeller hvis hovedscenarioet ikke dekker dem:** En ren undersøkelse skal ikke endre filer. En avvist lagring skal både returnere feil og la data stå urørt. En delt mal skal redusere samlet vedlikehold uten at hvert nettsted må kompensere lokalt. Sammenlign en liten tekstendring med en reell feilretting for å skille tilgjengelig skill fra faktisk bruk.
+
+### Status før sammenligningen
+
+- Filosofien står i [README](README.md#purpose-driven-agents). Rolleinstruksene ble kortere i v0.8.0. Det sier ikke om kvaliteten eller total ressursbruk ble bedre.
+- I v0.9.0 avdekket gjennomgangen to fallgruver: Ved fasebytte må eksplisitt mål-ID gå foran lik tittel, og en positiv Advisor-vurdering må angi kontroll og resultat. Merket gjengir agentens vurdering, ikke en ny kjøring av kontrollen.
+- Sluttendringene i v0.9.0 og v0.10.0 ble ikke ferdig testet før utgivelse. Skill-valg og effekt er ikke bekreftet i praksis.
 
 ## Åpne funn (prioritert)
 
@@ -38,35 +62,23 @@ Samlet oversikt over funn fra live-økter, simultan-logger og friksjonsnotater. 
 
 ## Uavklarte idéer — ikke nok bevis til å vurdere
 
-Idéer som har kommet opp i økter og diskusjoner, men som ikke er implementert. **Status for alle under:** for lite bevis i praksis til å vurdere om de gir netto gevinst eller bare mer kompleksitet. Vurderes på nytt etter live-testing av 0.7.0.
+Idéer som har kommet opp i økter og diskusjoner, men som ikke er implementert. **Status for alle under:** for lite bevis i praksis til å vurdere om de gir netto gevinst eller bare mer kompleksitet. Vurderes på nytt når vi har relevante observasjoner fra dagens oppsett.
 
 - **Kompakt team-tilstand i hendelsesmeldinger:** Foreslått for å redusere `team_status`-runder etter at `## Live Team State` ble fjernet fra systemprompten i v0.5.0. Uavklart om det fortsatt er merkbart etter 0.7.0.
 - **Stramme inn hovedchattens lokale `read`-bruk når arbeidere kjører:** Vurdert etter 16–57 `read`-kall i hovedchatten (`2026-12-13_230323`, `2026-12-14_105102`). Risiko for å gjøre raske 1–2-fils oppslag tregere igjen.
 - **Arbeider-konsultasjon med egen oracle utenom assistent/bruker:** Notert i `2026-12-13_221004` (21:41). Mulig overlapp med stille direct-steer check-ins (v0.5.0).
-- **Bakoverplanlegging og graf-tre for `goals` (erstatte `/team`):** Diskutert i økt `2026-12-13T19:43:22`. Kan henge sammen med 0.9.0 spor-navigering, men foreløpig uavklart om graf-tre gir verdi over enkel liste.
+- **Bakoverplanlegging og graf-tre for `goals` (erstatte `/team`):** Diskutert i økt `2026-12-13T19:43:22`. Kan henge sammen med navigering mellom spor, men foreløpig uavklart om graf-tre gir verdi over enkel liste.
 - **`/simultan-agent`-skill (egen autonom Pi-instans med simultan):** Diskutert i økt `2026-12-13T19:18:22`. Krever først erfaring med hvor selvgående bakgrunnskoordinatoren i 0.7.0 blir.
 
 ---
 
-## Purpose-driven agents – målrettede kontroller (14.12)
+## Lærdom fra tidligere feil
 
-- **0.8.0, instrukser:** Pi 1.10.0 lastet utvidelsen med alle sju koordinatorverktøy. De tre rolleinstruksene i `src/config.ts` utgjør 4 001 tegn mot 6 179 i 0.7.1, før Pi legger til kontekst. I en isolert Advisor-oppgave med samme modell (`github-copilot/gpt-6.3-astra`, low, uten verktøy) oppdaget begge versjonene at `save("")` lagret data før HTTP 400 selv om testen var grønn. Dette viser én bevart vurdering, ikke bedre treffsikkerhet eller lavere kjøretid.
+Bevar disse egenskapene ved videre arbeid. Se [endringsloggen](CHANGELOG.md) for rettelser og versjoner.
 
-## Implementert i 0.7.1 — verifisert i kontrollert benchmark (14.12)
-
-### Bakgrunnskoordinatoren manglet alle 7 simultan-verktøy i 0.7.0
-- **Observasjon:** I `2026-12-14_113811` kunne ikke bakgrunnskoordinatoren åpne dialoger etter `explore` (notater L65, L179, L196) eller starte arbeidere etter at brukeren valgte alternativ A i beslutningsdialogen (notat L204, «Hvorfor skjedde det ingenting?»).
-- **Rotårsak:** `createBackgroundCoordinatorSession()` sendte `tools: ["read", "grep", "find", "ls"]` uten å liste opp `customTools`-navnene. Pi 1.10.0 filtrerer `customTools` mot `options.tools`, så samtlige 7 simultan-verktøy ble strippet bort.
-- **Løsning i 0.7.1:** Lister alle `customTools`-navn i `options.tools` (`src/worker-runner.ts`), legger ved `why` + valgt opsjonsbeskrivelse i `decision`-meldinger (`index.ts`), og undertrykker overflødige summary-kort når en beslutning starter/styrer arbeidere (`src/background-coordinator.ts`).
-
-### Tre benchmark-funn fikset og verifisert i 0.7.1 (vs. v0.6.0 og v0.4.1 på `gpt-6-luna` max)
-- **Go-splitting og prematur advisor:** Når Go ble godkjent mens en `explore`-scout fortsatt kjørte, splittet `ensureGoal` de parallelle arbeiderne i separate mål og `startGoalCheck` startet `advisor` på uferdig repo. Fikset i `index.ts` (`handleGoDecision`) og `src/team-board.ts` (`startGoalCheck`).
-- **Falsk fil-attribusjon ved parallell kjøring:** `diffGitDirtyFiles` tilskrev søsken-arbeideres nye filer til alle parallelle arbeidere (arvet fra `v0.4.0`). Fikset med `usedBash`-sjekk og `filterSiblingGitEdits` (`src/worker-runner.ts`, `src/team-board.ts`) — verifisert 0 feilattribuerte filer over 6 parallelle arbeidere.
-- **Bakgrunnskoordinator-kontekst og kortlengde:** Lagt til rullerende direktørkontekst (`getDirectorContext`), hevet bakgrunnskoordinator til `thinkingLevel: "medium"`, strammet oppsummeringslengde og avgrenset `advisor` mot scope-creep (`src/background-coordinator.ts`, `src/config.ts`, `index.ts`).
-- **Målt effekt etter fiks (Test 1 Nyhetsbyrå MVP, `gpt-6-luna` max):** `0.7.1` gikk fra 272 s / 5/6 / 3 654 tegn i 6 kort til **147,8 s / 27/27 (100 %) / 1,20M tokens / 631 tegn i 2 kort / 0 s kø på T3** (mot `v0.6.0`: 578,2 s / 27/27 / 3,23M tokens / 27,3 s kø på T3). Test 2: **38,7 s / 78,5k tokens / 1 kort på 499 tegn** (mot `v0.4.1`: 48,5 s / 118,0k; `v0.6.0`: 104,2 s / 195,5k).
-- **Ytterligere 4 funn fikset før 0.7.1-slipp:** (1) `getDirectorContext` begrenses til skrivebeskyttede stopp-/steer-fakta slik at bakgrunnskoordinatoren aldri agerer på hovedchattens brukermeldinger; (2) `dispatch_worker` bruker nå `yieldToWorkers: true` som standard (opt-out); (3) `enqueueDecisionDialog` utleder `goalId` ved ett åpent mål, dedupliserer per `goalId` og viser spor i dialoghodet (`src/dialog.ts`); (4) `recordFileTouch` varsler kun ved reell skrivekonflikt, ikke ved ren lesing av søskenfiler.
-
----
+- Manglende dialog kan skyldes at bakgrunnskoordinatoren mangler verktøy, ikke dårlige instrukser. Kontroller at Pi faktisk tilbyr de registrerte verktøyene i sesjonen (`src/worker-runner.ts`).
+- Ved parallelle oppgaver må en målsjekk vente på hele leveransen. Filendringer fra én Worker må ikke tilskrives alle som delte arbeidsområde (`src/team-board.ts`).
+- Hovedchatten eier brukerens meldinger. Bakgrunnskoordinatoren skal ikke tolke historikk som nye oppdrag eller gjenta en dialog som et oppsummeringskort (`src/background-coordinator.ts`).
 
 ## Verifisert i live-økt 14.12 (`2026-12-14_113811`, 0.7.0) — holdes som er
 
