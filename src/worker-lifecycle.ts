@@ -1,6 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import type { TeamBoard, WorkerRecord } from "./team-board.ts";
+import { formatGoalBrief, type TeamBoard, type WorkerRecord } from "./team-board.ts";
 
 type WorkerSession = Pick<AgentSession, "abort" | "prompt">;
 
@@ -38,7 +38,17 @@ export function runWorkerSession(
 			let last: AssistantMessage | undefined;
 			session = await prepare(stop.signal, message => { last = message; });
 			stop.signal.throwIfAborted();
-			await session.prompt(worker.task);
+			const goal = board.getGoal(worker.goalId);
+			const brief = goal && formatGoalBrief(goal);
+			let prompt = worker.task;
+			// Automated reviews already include the full brief in the delivery.
+			if (brief && !prompt.includes(brief) && (goal.objective !== prompt || goal.constraints || goal.successCriteria)) {
+				prompt = `${brief}\n\nYour task (only this contribution is authorized): ${prompt}`;
+			}
+			if (worker.role === "advisor" && worker.phase === "verifying") {
+				prompt += "\n\nCheck the combined result against the goal and constraints. Use this first-line format only if all criteria hold: [MET] <check performed> => <observed result>. Otherwise start with [UNMET] and a failing case or [UNVERIFIED] and the missing evidence.";
+			}
+			await session.prompt(prompt);
 			if (!abortFailed) stop.signal.throwIfAborted();
 
 			// Pi can omit failed attempts from session.messages, leaving only earlier progress.

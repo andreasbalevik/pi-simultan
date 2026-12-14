@@ -86,10 +86,15 @@ export interface TeamDecision {
 	timestamp: number;
 }
 
-export interface GoalRecord {
+export interface GoalPurpose {
+	objective: string;
+	constraints?: string;
+	successCriteria?: string;
+}
+
+export interface GoalRecord extends GoalPurpose {
 	id: number;
 	title: string;
-	objective: string;
 	phase: GoalPhase;
 	needsGoalCheck: boolean;
 	requiresGo?: boolean;
@@ -152,10 +157,9 @@ export class TeamBoard {
 		}
 	}
 
-	ensureGoal(input: {
+	ensureGoal(input: GoalPurpose & {
 		goalId?: number;
 		title: string;
-		objective: string;
 		phase: GoalPhase;
 		needsGoalCheck: boolean;
 	}): GoalRecord {
@@ -171,14 +175,15 @@ export class TeamBoard {
 			return existing;
 		};
 
-		if (input.goalId !== undefined) {
-			const reused = reuseIfCompatible(this.goals.get(input.goalId), true);
+		const parent = input.goalId === undefined ? undefined : this.goals.get(input.goalId);
+		if (parent) {
+			const reused = reuseIfCompatible(parent, true);
 			if (reused) return reused;
 		}
 
 		// Group parallel workers dispatched with the same active goalTitle under one goal so they hand off together.
 		const normalizedTitle = input.title.trim().toLowerCase();
-		if (normalizedTitle) {
+		if (!parent && normalizedTitle) {
 			for (const existing of this.goals.values()) {
 				if (existing.title.trim().toLowerCase() === normalizedTitle) {
 					const reused = reuseIfCompatible(existing, false);
@@ -187,10 +192,14 @@ export class TeamBoard {
 			}
 		}
 
+		// A phase split creates a new run, not a new objective.
+		const purpose = parent ?? input;
 		const goal: GoalRecord = {
 			id: this.nextGoalId++,
-			title: input.title.trim() || truncate(input.objective, 44),
-			objective: input.objective,
+			title: input.title.trim() || truncate(purpose.objective, 44),
+			objective: purpose.objective,
+			constraints: purpose.constraints?.trim(),
+			successCriteria: purpose.successCriteria?.trim(),
 			phase: input.phase,
 			needsGoalCheck: input.needsGoalCheck,
 			createdAt: Date.now(),
@@ -826,6 +835,7 @@ export class TeamBoard {
 			lines.push("## Active goals and workers");
 			for (const g of activeGoals) {
 				lines.push(`- Goal ${g.id} [${phaseLabel(g.phase)}]: "${g.title}"`);
+				if (excludeWorkerId === undefined) lines.push(formatGoalBrief(g));
 				for (const w of workers.filter((x) => x.goalId === g.id)) {
 					const files = w.editedFiles.size > 0
 						? ` | edited: ${Array.from(w.editedFiles).slice(0, 5).join(", ")}`
@@ -928,6 +938,27 @@ function formatWorkerSummaryForHandoff(
 	return `${excerpt}\n\n${tail}`;
 }
 
+export function formatGoalBrief(goal: GoalPurpose): string {
+	return [
+		`Desired outcome: ${goal.objective}`,
+		goal.constraints && `Constraints: ${goal.constraints}`,
+		goal.successCriteria && `Success criteria: ${goal.successCriteria}`,
+	].filter(Boolean).join("\n");
+}
+
+export type ReviewResult = "verified" | "unmet" | "unverified";
+
+// Only independent checks count. Finishing a session is not a positive verdict.
+export function reviewResult(workers: WorkerRecord[]): ReviewResult | undefined {
+	const checks = workers.filter(w => w.role === "advisor" && w.phase === "verifying");
+	if (!checks.length) return undefined;
+	if (checks.some(w => w.status === "done" && /^\[UNMET\][ \t]+\S/m.test(w.summary ?? ""))) return "unmet";
+	if (workers.some(w => w.status !== "done")) return "unverified";
+
+	const supported = checks.every(w => /^\[MET\] \S[^\r\n]* => \S/.test(w.summary ?? ""));
+	return supported ? "verified" : "unverified";
+}
+
 /** Formats completed worker results for a goal so the coordinator can act with full context. */
 export function formatGoalHandoff(
 	goal: GoalRecord,
@@ -937,9 +968,11 @@ export function formatGoalHandoff(
 ): string {
 	const lines: string[] = [
 		`[Simultan handoff] Goal ${goal.id} ("${goal.title}") — phase: ${phaseLabel(goal.phase)}`,
-		`Original objective: ${goal.objective}`,
-		"",
+		formatGoalBrief(goal),
 	];
+	const review = reviewResult(workers);
+	if (review) lines.push(`Independent check: ${review}`);
+	lines.push("");
 
 	for (const w of workers) {
 		const files = w.editedFiles.size > 0 ? ` | edited: ${Array.from(w.editedFiles).join(", ")}` : "";
@@ -1144,7 +1177,7 @@ export function formatAssistantQuestion(
 ): string {
 	const lines = [
 		`[Simultan question] Worker #${item.workerId} [${item.workerRole}] "${item.workerTitle}" (Goal ${item.goalId}) needs clarification:`,
-		goal ? `Goal: ${goal.title} — ${goal.objective}` : "",
+		goal ? formatGoalBrief(goal) : "",
 		item.context?.trim() ? `Context: ${item.context.trim()}` : "",
 		`Question: ${item.question}`,
 	].filter(Boolean);

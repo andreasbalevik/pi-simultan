@@ -27,6 +27,20 @@ En rolle beskriver ansvar. En skill gir fagkunnskap til en bestemt oppgave. En W
 | `worker` · Deliver | Hva er det minste som løser hele oppgaven? | Gjennomfører og kontrollerer endringen, også samspillet mellom deler når det trengs. |
 | `advisor` · Challenge | Hvordan kan dette fortsatt være feil? | Etterprøver resultatet uavhengig, uten å endre filer. Viser konkrete konsekvenser eller sier at det ikke er grunnlag for innvendinger. |
 
+### Hva følger med oppdraget?
+
+Koordinatoren beskriver det felles målet (`goalObjective`), grensene (`constraints`) og hvordan resultatet kan kontrolleres (`successCriteria`). Hver agent får sin egen `task`. Du trenger ikke skrive en mal. Du ser målet i `/team` og Go-dialogen. Senere oppgaver på samme mål beholder det opprinnelige grunnlaget.
+
+`done` betyr at kjøringen er avsluttet. Oppsummeringen har en nøytral prikk uten målsjekk. Ved en uavhengig målsjekk viser den Advisors vurdering:
+
+| Merke | Betydning |
+|---|---|
+| ✓ verified | Alle som kontrollerte målet, meldte at kriteriene var oppfylt og oppga både kontroll og resultat. |
+| ✗ unmet | Minst én kontroll fant et konkret avvik. |
+| ? unverified | Kontrollen ble avbrutt, feilet eller ga ikke en tydelig konklusjon. |
+
+Merket gjengir vurderingen. Pi kjører ikke kontrollene på nytt for å bekrefte svaret.
+
 ### Fem prinsipper
 
 1. **Understand before acting.** Skill det du har observert fra forklaringen du antar. Endre vurderingen når du får bedre belegg.

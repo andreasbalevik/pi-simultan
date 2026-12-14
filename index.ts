@@ -1,4 +1,5 @@
 import {
+	defineTool,
 	type ExtensionAPI,
 	type ExtensionContext,
 	getAgentDir,
@@ -30,6 +31,7 @@ import {
 	formatAssistantQuestion,
 	formatCompactTokens,
 	formatElapsed,
+	formatGoalBrief,
 	formatGoalHandoff,
 	formatWorkerCheckIn,
 	type GoalPhase,
@@ -37,6 +39,8 @@ import {
 	parseQuickShortcut,
 	phaseLabel,
 	type ProposedStep,
+	reviewResult,
+	type ReviewResult,
 	shouldDirectSteerCheckIn,
 	splitGoSteps,
 	TeamBoard,
@@ -63,6 +67,7 @@ interface CardEntryData {
 	goalId: number;
 	workerId?: number;
 	role?: RoleName;
+	review?: ReviewResult;
 	title: string;
 	body: string;
 	timestamp: number;
@@ -111,13 +116,14 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			appendCard({
 				kind: "summary",
 				goalId: event.goalId,
+				review: event.review,
 				title,
 				body: summary,
 			});
 			pi.sendMessage(
 				{
 					customType: "simultan-bg-summary",
-					content: `[Simultan summary] Goal ${event.goalId} ("${title}")\n\n${summary}`,
+					content: `[Simultan summary] Goal ${event.goalId} ("${title}")${event.review ? ` · Independent check: ${event.review}` : ""}\n\n${summary}`,
 					display: false,
 				},
 				{ triggerTurn: false, deliverAs: "nextTurn" },
@@ -399,6 +405,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			goalId?: number;
 			goalTitle?: string;
 			goalObjective?: string;
+			constraints?: string;
+			successCriteria?: string;
 			phase: GoalPhase;
 			role: RoleName;
 			title: string;
@@ -408,7 +416,9 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const goal = board.ensureGoal({
 			goalId: params.goalId,
 			title: params.goalTitle ?? params.title,
-			objective: params.goalObjective ?? params.task,
+			objective: params.goalObjective?.trim() || params.goalTitle?.trim() || params.task,
+			constraints: params.constraints,
+			successCriteria: params.successCriteria,
 			phase: params.phase,
 			needsGoalCheck: false,
 		});
@@ -614,6 +624,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			bgCoordinator.enqueue({
 				kind: "handoff",
 				goalId: goal.id,
+				review: reviewResult(newlyFinished),
 				title: goal.title,
 				prompt: handoffText,
 			});
@@ -664,6 +675,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const planSummary = proposedSteps.map((s) => `- [${s.role}] ${s.title}: ${s.task}`).join("\n");
 			const msg = [
 				`[Simultan Go adjustment] Goal ${goal.id} ("${goal.title}")`,
+				formatGoalBrief(goal),
 				`Director requested plan changes before execution: ${choice.instruction}`,
 				planSummary ? `Previous proposed steps:\n${planSummary}` : "",
 				"Revise the plan and call request_go again before starting code edits.",
@@ -686,6 +698,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const hasConflictingActive = board.activeWorkersForGoal(goal.id).some((w) => w.phase !== targetPhase);
 		const targetGoal = hasConflictingActive
 			? board.ensureGoal({
+				goalId: goal.id,
 				title: goal.title,
 				objective: goal.objective,
 				phase: targetPhase,
@@ -729,8 +742,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 	// Register the 7 lightweight coordinator tools (shared with the background coordinator; inactive in chat when simultan is OFF)
 	orchestrationTools = [
-		{
-			name: "dispatch_worker",
+		defineTool({
+		name: "dispatch_worker",
 		label: "Dispatch Worker",
 		description:
 			"Launch a non-blocking background subagent (scout, worker, or advisor) immediately and return control to chat.",
@@ -741,7 +754,10 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				description: "scout = fast read-only recon; worker = balanced code edits/tests; advisor = thorough read-only review/analysis",
 			}),
 			title: Type.String({ description: "Short 3-6 word title shown in the bar above input" }),
-			task: Type.String({ description: "Clear, self-contained task description for the subagent" }),
+			task: Type.String({ description: "This agent's specific contribution, not the full shared goal" }),
+			goalObjective: Type.Optional(Type.String({ pattern: "\\S", description: "Shared outcome the user wants, independent of the first task" })),
+			constraints: Type.Optional(Type.String({ pattern: "\\S", description: "Scope, permissions and behavior to preserve across tasks" })),
+			successCriteria: Type.Optional(Type.String({ pattern: "\\S", description: "Observable checks for the combined result" })),
 			phase: Type.Optional(
 				Type.String({
 					enum: ["explore", "execute", "verifying"],
@@ -782,8 +798,10 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 			const { goalId, worker } = launchWorker(uiCtx, {
 				goalId: params.goalId,
-				goalTitle: params.goalTitle ?? params.title,
-				goalObjective: params.task,
+				goalTitle: params.goalTitle,
+				goalObjective: params.goalObjective,
+				constraints: params.constraints,
+				successCriteria: params.successCriteria,
 				phase,
 				role,
 				title: params.title,
@@ -820,8 +838,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const label = d?.workerId ? `Started #${d.workerId} (Goal ${d.goalId}) in background` : "Started in background";
 			return new Text(theme.fg("dim", label), 0, 0);
 		},
-		},
-		{
+		}),
+		defineTool({
 		name: "request_go",
 		label: "Request Go",
 		description:
@@ -894,7 +912,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const msg = d?.goalId ? "Ready in dialog (Ctrl+Q if typing)" : "Goal not found";
 			return new Text(theme.fg("dim", msg), 0, 0);
 		},
-		},
+		}),
 		{
 		name: "steer_worker",
 		label: "Steer Worker",
@@ -967,7 +985,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			return new Text(theme.fg(context.isError ? "error" : "dim", message?.type === "text" ? message.text : ""), 0, 0);
 		},
 		},
-		{
+		defineTool({
 		name: "request_decision",
 		label: "Request Decision",
 		description:
@@ -1001,9 +1019,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				recommendation: params.recommendation,
 				resolve: (answer) => {
 					if (!enabled) return;
+					const goal = board.getGoal(resolvedGoalId);
 					const matchedOption = params.options.find((o) => o.label === answer);
 					const lines = [
 						`[Simultan decision] ${params.title}${resolvedGoalId > 0 ? ` (Goal ${resolvedGoalId})` : ""}`,
+						...(goal ? [formatGoalBrief(goal)] : []),
 						`Context: ${params.why}`,
 						`Director chose: ${answer}`,
 					];
@@ -1037,7 +1057,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const d = result.details as { title?: string } | undefined;
 			return new Text(theme.fg("border", `◆ ${d?.title ?? "Decision needed"} · Ctrl+Q`), 0, 0);
 		},
-		},
+		}),
 		{
 		name: "reply_question",
 		label: "Reply Question",
@@ -1197,7 +1217,11 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		let header: string;
 		if (data.kind === "summary") {
 			const goalPrefix = data.goalId > 0 ? `Goal ${data.goalId}: ` : "";
-			header = `${theme.fg("success", "✓")} ${theme.fg("text", `${goalPrefix}${data.title}`)}`;
+			const badge = data.review === "verified" ? theme.fg("success", "✓ Advisor: verified")
+				: data.review === "unmet" ? theme.fg("error", "✗ Advisor: unmet")
+				: data.review === "unverified" ? theme.fg("warning", "? Advisor: unverified")
+				: theme.fg("accent", "•");
+			header = `${badge} ${theme.fg("text", `${goalPrefix}${data.title}`)}`;
 		} else if (data.kind === "steer") {
 			header = `${theme.fg("accent", `↪ #${data.workerId}`)} ${theme.fg("muted", `message to ${icon}"${data.title}"`)}`;
 		} else if (data.kind === "decision") {

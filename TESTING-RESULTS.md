@@ -6,7 +6,7 @@ Samlet oversikt over funn fra live-økter, simultan-logger og friksjonsnotater. 
 
 ## Åpne funn (prioritert)
 
-### 1. Navigering og filtrering mellom parallelle spor *(planlagt: 0.9.0)*
+### 1. Navigering og filtrering mellom parallelle spor *(opprinnelig planlagt for 0.9.0, fortsatt åpent)*
 - **Observasjon:** Når flere mål kjører samtidig, blandes leveranser og svar i én lineær chat-strøm (`2026-12-14_090442`, notater 08:28 og 08:35).
 - **Foreslått tiltak:** Mulighet til å veksle mellom spor (`Alle | Spor 1 | Spor 2`, f.eks. med Tab eller egen mål-visning) for å se historikk, resultat og ventende handlinger per spor.
 

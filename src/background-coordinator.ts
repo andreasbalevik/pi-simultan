@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { LogFn } from "./logger.ts";
-import type { TeamBoard } from "./team-board.ts";
+import type { ReviewResult, TeamBoard } from "./team-board.ts";
 
 export type CoordinatorEventKind = "handoff" | "question" | "decision" | "go-adjust" | "checkin";
 
@@ -9,6 +9,7 @@ export interface CoordinatorEvent {
 	kind: CoordinatorEventKind;
 	goalId: number;
 	workerId?: number;
+	review?: ReviewResult;
 	title?: string;
 	prompt: string;
 }

@@ -164,6 +164,20 @@ describe("TeamBoard", () => {
 		assert.deepEqual(board.workersForGoal(g1.id), [w2]);
 	});
 
+	it("keeps the approved goal when a phase split shares a title with unrelated work", () => {
+		const board = new TeamBoard();
+		const plan = { title: "Theme", objective: "Reuse header", constraints: "Keep logos", successCriteria: "Same output" };
+		const original = board.ensureGoal({ ...plan, phase: "explore", needsGoalCheck: false });
+		board.addWorker({ goalId: original.id, role: "scout", title: "Inspect", task: "Find copies" });
+		const unrelated = board.ensureGoal({ title: "Theme", objective: "Fix footer", phase: "executing", needsGoalCheck: false });
+		const approved = board.ensureGoal({ goalId: original.id, title: "Theme", objective: "Move file", phase: "executing", needsGoalCheck: false });
+
+		assert.notEqual(approved.id, unrelated.id);
+		assert.equal(approved.objective, plan.objective);
+		assert.equal(approved.constraints, plan.constraints);
+		assert.equal(approved.successCriteria, plan.successCriteria);
+	});
+
 	it("starts the requested review once, only for successful work while enabled", () => {
 		for (const [status, enabled, requested, expected] of [
 			["done", true, true, true],

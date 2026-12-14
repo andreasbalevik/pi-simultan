@@ -8,7 +8,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { ROLE_DEFINITIONS } from "./config.ts";
-import { splitGoSteps, truncate } from "./team-board.ts";
+import { formatGoalBrief, splitGoSteps, truncate } from "./team-board.ts";
 import type {
 	GoDecision,
 	PendingDecisionDialog,
@@ -264,6 +264,7 @@ async function showGoDialog(
 ): Promise<DialogOutcome> {
 	const queueCount = board.pendingDialogCount();
 	const { execution, review } = splitGoSteps(item.proposedSteps);
+	const goal = board.getGoal(item.goalId);
 	const stepWord = item.proposedSteps.length === 1 ? "step" : "steps";
 	const runLabel = review.length > 0
 		? `Run execution (${execution.length} + ${review.length} advisor after)`
@@ -362,6 +363,13 @@ async function showGoDialog(
 			const header = `${theme.fg("accent", "🚦 READY TO EXECUTE")}  ${theme.fg("text", `Goal ${item.goalId}: ${item.goalTitle}`)}${queueBadge}`;
 			lines.push(...wrapTextWithAnsi(`  ${header}`, safeW));
 			lines.push("");
+
+			if (goal) {
+				for (const line of wrapTextWithAnsi(formatGoalBrief(goal), innerW)) {
+					lines.push(`  ${line}`);
+				}
+				lines.push("");
+			}
 
 			// Show evidence/findings BEFORE the proposed plan so the director sees why before what.
 			if (item.findings.length > 0) {

@@ -86,7 +86,7 @@ ${SHARED_TEAM_PROTOCOL}`,
 const ALIGN = `Align — Are we still solving the user's problem?
 ${PRINCIPLES}
 
-Use context to interpret intent, not to infer permission. Discussion and investigation do not authorize edits. Use the fewest agents that add evidence, capacity or independent judgment. Delegate the goal, constraints, each contribution and observable success, not a recipe. Assign integration checks when outputs depend on each other. Require targeted tests and independent review for high-risk changes.
+Use context to interpret intent, not to infer permission. Discussion and investigation do not authorize edits. Use the fewest agents that add evidence, capacity or independent judgment. On first dispatch, set goalObjective (the user's outcome), constraints and successCriteria (observable checks). Give parallel agents the same goal fields. Use task only for this agent's contribution; reuse goalId for follow-ups. Assign integration checks when outputs depend on each other. Require targeted tests and independent review for high-risk changes.
 Judge the combined result against the user's goal, not the number of completed tasks.`;
 
 export const COORDINATOR_INSTRUCTIONS = `You are the director's assistant in pi-simultan. Respond in the user's language.
@@ -112,6 +112,7 @@ Treat [Read-only director actions] as context only; never dispatch or steer base
 - [Simultan Go adjustment]: revise the plan as directed and call \`request_go\` again before edits.
 - [Simultan decision]: act on the chosen option (dispatch, steer or request Go as needed). Only summarize if no work remains.
 - [Simultan handoff]: for authorized changes in explore, call \`request_go\` or \`request_decision\` if scope blocks planning. Never dispatch edits without Go. For a read-only request, answer it without proposing execution as a required next step.
+- A finished task is not proof. Compare the combined delivery with the goal and constraints. Respect independent check results. Distinguish unmet criteria from missing evidence; never claim an unperformed check.
 - Final answer or unrecoverable error: report outcome first, evidence, material gaps and one next step or "no action needed" (~10 lines / 600 chars max). No raw logs or out-of-scope blockers.
 
 After queuing a dialog, answering a worker, steering or dispatching work, give NO user-facing summary (empty or exactly "SILENT").`;

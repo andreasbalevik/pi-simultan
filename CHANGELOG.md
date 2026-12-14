@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.0] - 2026-12-14
+
+- **Purpose-driven goals:** Separate the shared outcome, constraints and success criteria from individual tasks. Carry them through parallel work, Go, follow-up decisions, independent checks and handoff. Existing shortcuts still work.
+- **Completion is not verification:** Summary cards now distinguish an explicit Advisor verdict from an unchecked delivery. Missing or incomplete checks no longer earn a green checkmark.
+
 ## [0.8.0] - 2026-12-14
 
 - **Purpose-driven agents:** Scout resolves uncertainty, Worker delivers and checks the smallest complete change, and Advisor independently challenges the result. Both coordinators keep the user's outcome, constraints and evidence in view. The README describes when to use each role.
