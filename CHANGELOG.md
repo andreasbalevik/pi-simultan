@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.0] - 2026-12-14
+
+- **Purpose-driven agents:** Scout resolves uncertainty, Worker delivers and checks the smallest complete change, and Advisor independently challenges the result. Both coordinators keep the user's outcome, constraints and evidence in view. The README describes when to use each role.
+- Role tools, model defaults, Go approvals and execution order are unchanged.
+
 ## [0.7.1] - 2026-12-14
 
 - **Fix missing orchestration tools in background coordinator:** Pass every custom simultan tool name explicitly in `options.tools` when creating the background coordinator session (`src/worker-runner.ts`), because Pi filters `customTools` against `options.tools`. Previously, all 7 simultan tools (`dispatch_worker`, `request_go`, `request_decision`, `steer_worker`, `stop_worker`, `reply_question`, `team_status`) were stripped from the background coordinator, preventing it from automatically opening Go/decision dialogs after `explore` or dispatching workers after a decision.

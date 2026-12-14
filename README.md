@@ -1,29 +1,51 @@
 # pi-simultan
 
-Lettvekts subagent-extension for Pi med tre roller (`scout`, `worker`, `advisor`), live koordinator i chatten, bar over input, og egen dialog for spørsmål og Go-beslutninger.
+Du kan gi Pi flere oppdrag samtidig, stille spørsmål og justere kursen mens arbeidet pågår. Koordinatoren holder chatten ledig og viser hvem som jobber med hvert mål. Du avgjør hva som skal gjøres.
 
-## Slik fungerer det
+## Purpose-driven agents
 
-- **Chatten er din assistent (`direktør → assistent → arbeidere`):** Tenk høyt, tydeliggjør hva du vil, eller send inn nye oppgaver uten at chatten låser seg. Assistenten delegerer tungt arbeid asynkront, tar seg av småspørsmål og sjekker inn ved faresignaler (mange steg, lang kjøretid eller skriving utenfor prosjektet) så arbeidere ikke sporer av.
-- **Dynamisk etter omfang:**
-  - Små, tydelige oppgaver → rett til `worker` uten ekstra seremoni.
-  - Større eller uklare mål → `scout`/`advisor` i **Utforsk** først → **Go-dialog** til deg før kode endres → parallelle `worker`-e → valgfri `advisor`-målsjekk → kompakt avslutnings-summary.
-- **Egen dialog kun for ekte valg (avbryter ikke mens du skriver):** Arbeiderspørsmål går innom assistenten først; assistenten kan svare på avklarte detaljer, mens reelle produkt-/arkitekturvalg og Go-beslutninger popper opp automatisk bare når input-feltet er tomt (ellers venter de på `Ctrl+Q` / `/q`).
-- **Live av/på uten omstart:** `/simultan off` gjenoppretter vanlige Pi-verktøy umiddelbart; `/simultan on` (eller `/simultan`) skrur den på igjen.
+> Give every agent a purpose, not a personality.
+>
+> Define the outcome, preserve the constraints, and let the agent choose the simplest responsible path.
+>
+> Use evidence to resolve uncertainty. Use independent judgment to challenge important decisions.
+>
+> Coordinate around shared goals, not individual activity.
+>
+> **The work is not successful because the agents finished. It is successful because the user's goal was achieved.**
 
-## Fem arbeidsmåter, ikke fem ekstra agenter
+### Ett mål, ulike oppgaver
 
-| Hvem | Når | Hva rollen gjør |
+Tenk deg at tre nettsteder vedlikeholder hver sin kopi av samme mal. Du vil rette feil ett sted og beholde utseendet på alle tre. Å flytte en fil er en **oppgave**. At én rettelse nå virker på alle tre nettstedene uten lokale tilpasninger, er **målet**. At utseendet skal være uendret, er en **begrensning**. En sammenligning av alle tre før og etter kan vise om løsningen holder.
+
+En rolle beskriver ansvar. En skill gir fagkunnskap til en bestemt oppgave. En Worker som trenger hjelp med testing, blir ikke en ny type agent.
+
+| Ansvar | Spørsmål | Når det trengs |
 |---|---|---|
-| Assistenten som tolk (Grice) | Når du beskriver målet | Tolker hensikten i lys av samtalen og respekterer grensene du har satt. |
-| `scout` som detektiv (Occam og Hanlon) | Ved feil og ukjente forhold | Sjekker enkle forklaringer og ser etter det som kan motbevise dem. |
-| `worker` som arkitekt (førsteprinsipper og Pareto) | Ved gjennomføring | Velger den minste løsningen som dekker hele behovet uten å kutte sikkerhet eller tester. |
-| `advisor` som skeptiker (Hitchens og Sagan) | Ved usikre påstander | Sjekker grunnlaget uavhengig. Uvanlige påstander krever sterkere belegg. |
-| `advisor` som risikovurderer (inversjon, følgevirkninger og kart mot terreng) | Ved vesentlig risiko | Følger en mulig feil videre til brukere og data og sammenligner forventning med faktisk atferd. |
+| Koordinator · Align | Løser vi fortsatt det riktige problemet? | Tolker ønsket ditt, fordeler arbeidet og vurderer det samlede resultatet. |
+| `scout` · Discover | Hva vet vi egentlig? | Undersøker uten å endre filer. Stopper når du har grunnlag for å velge neste steg. |
+| `worker` · Deliver | Hva er det minste som løser hele oppgaven? | Gjennomfører og kontrollerer endringen, også samspillet mellom deler når det trengs. |
+| `advisor` · Challenge | Hvordan kan dette fortsatt være feil? | Etterprøver resultatet uavhengig, uten å endre filer. Viser konkrete konsekvenser eller sier at det ikke er grunnlag for innvendinger. |
 
-Små oppdrag trenger ikke alle rollene. Velger du målsjekk i Go-dialogen, får en egen `advisor` oppgaven etter at gjennomføringen er ferdig uten feil eller stopp. Du får resultatene samlet.
+### Fem prinsipper
 
-I lange dialoger blar du i bakgrunnen med Tab. Valgene står i ro. `/team` viser hvem som svarte på hvert spørsmål.
+1. **Understand before acting.** Skill det du har observert fra forklaringen du antar. Endre vurderingen når du får bedre belegg.
+2. **Question before adding.** Undersøk om behovet allerede er dekket. Blir arbeidet overraskende vanskelig, sjekk antakelsene og hva en eventuell sperre beskytter før du gjør mer.
+3. **Change only what matters.** Hver endring skal bidra til det avtalte resultatet. Bevar andres arbeid, kontrakter og sikkerhetsmekanismer.
+4. **Optimize the whole.** En enklere mal hjelper lite hvis hvert nettsted må kompensere med mer kode. Følg kostnaden og risikoen videre til brukere og vedlikeholdere.
+5. **Verify before claiming.** Kontroller ønsket oppførsel og hva som skjer når noe går galt. Oppgi hva kontrollene viste og hva som fortsatt er usikkert.
+
+### Slik velges arbeidsformen
+
+Bruk så få agenter som oppgaven forsvarlig krever. En ekstra agent skal bidra med kunnskap, kapasitet eller en uavhengig vurdering. Rollene er ikke en fast rekkefølge.
+
+- **Et spørsmål** kan koordinatoren ofte svare på selv. En undersøkelse gir ikke tillatelse til å endre kode.
+- **En liten rettelse** kan gå direkte til én Worker. Uavhengige oppgaver kan kjøres parallelt. Arbeid i samme filer skjer i rekkefølge.
+- **En større eller risikofylt endring** undersøkes først. Du godkjenner planen i Go-dialogen før redigering. Ved høy risiko skal planen inkludere målrettede tester og uavhengig gjennomgang. Du kan også velge en egen målsjekk i Go-dialogen. Advisor starter etter at gjennomføringen er avsluttet uten feil eller stopp.
+
+Koordinatoren avklarer rutinespørsmål selv. Reelle valg vises i en egen dialog for riktig oppdrag når du ikke skriver. Bruk Tab for å bla i en lang dialog. `/team` viser hvem som svarte. Du kan slå av og på utvidelsen med `/simultan off` og `/simultan on` uten omstart.
+
+Vi vurderer resultatet før vi teller tid, tokens eller verktøykall. Tre vellykkede bygg viser for eksempel ikke at nettstedene ser like ut som før.
 
 ## Hurtigveier og kommandoer
 

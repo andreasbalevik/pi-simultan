@@ -48,6 +48,10 @@ Idéer som har kommet opp i økter og diskusjoner, men som ikke er implementert.
 
 ---
 
+## Purpose-driven agents – målrettede kontroller (14.12)
+
+- **0.8.0, instrukser:** Pi 1.10.0 lastet utvidelsen med alle sju koordinatorverktøy. De tre rolleinstruksene i `src/config.ts` utgjør 4 001 tegn mot 6 179 i 0.7.1, før Pi legger til kontekst. I en isolert Advisor-oppgave med samme modell (`github-copilot/gpt-6.3-astra`, low, uten verktøy) oppdaget begge versjonene at `save("")` lagret data før HTTP 400 selv om testen var grønn. Dette viser én bevart vurdering, ikke bedre treffsikkerhet eller lavere kjøretid.
+
 ## Implementert i 0.7.1 — verifisert i kontrollert benchmark (14.12)
 
 ### Bakgrunnskoordinatoren manglet alle 7 simultan-verktøy i 0.7.0
