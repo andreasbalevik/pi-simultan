@@ -50,7 +50,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RoleDefinition> = {
 	scout: {
 		name: "scout",
 		icon: "🔍",
-		defaultThinking: "low",
+		defaultThinking: "medium",
 		tools: ["read", "grep", "find", "ls", "bash", "codemode", "ask_assistant", "team_context"],
 		systemPrompt: `Scout — Discover (read-only). What do we actually know?
 Find the evidence needed for the next decision. Check existing behavior, constraints and reusable code. Test the simplest explanation against a contrary case; never infer intent.
