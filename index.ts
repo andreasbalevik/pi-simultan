@@ -218,20 +218,25 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			(_tui, theme) => ({
 				render(width: number) {
 					const lines: string[] = [];
-					const safeW = Math.max(44, width);
+					const safeW = Math.max(1, width);
 
 					const activeLabel = active.length > 0 ? `${active.length} active` : "";
 					const queued = bgCoordinator.pendingCount();
-					const coordBadge = coordBusy
-						? theme.fg("muted", queued > 0 ? `coordinator (+${queued})` : "coordinator")
-						: "";
+					const event = bgCoordinator.currentEvent();
+					const communicationColor = event?.kind === "question" || event?.kind === "go-adjust"
+						? "warning"
+						: event?.kind === "decision" ? "success" : "accent";
 					const qBadge = waitingCount > 0
 						? theme.fg("warning", `⏳ ${waitingCount} waiting (Ctrl+Q)`)
 						: "";
-					const headerParts = [theme.fg("dim", "── simultan"), activeLabel ? theme.fg("accent", activeLabel) : "", coordBadge, qBadge]
+					const headerParts = [theme.fg("dim", "── simultan"), activeLabel ? theme.fg("accent", activeLabel) : "", qBadge]
 						.filter(Boolean)
 						.join(" · ");
 					lines.push(truncateToWidth(headerParts, safeW));
+					const coordDot = theme.fg(coordBusy ? communicationColor : "dim", coordBusy ? "●" : "○");
+					const coordStatus = event ? `${event.kind} · Goal ${event.goalId}` : coordBusy ? "starting" : "idle";
+					const coordQueue = queued > 0 ? ` · ${queued} queued` : "";
+					lines.push(truncateToWidth(`  ${coordDot} ${theme.fg("muted", "coordinator")} · ${coordStatus}${coordQueue}`, safeW));
 
 					for (const w of visible) {
 						const roleDef = ROLE_DEFINITIONS[w.role];
@@ -267,7 +272,9 @@ export default function simultanExtension(pi: ExtensionAPI) {
 							if (tool.name === "ask_assistant" || Date.now() - tool.startedAt < 30_000) continue;
 							metaParts.push(`${tool.name} ${formatElapsed(tool.startedAt)}`);
 						}
-						const line = `  ${badge} ${theme.fg("accent", `#${w.id}`)} ${theme.fg("dim", `${roleDef.icon} ${w.role.padEnd(7)}`)} ${theme.fg("text", truncate(w.title, 26))} ${theme.fg(statusColor, `· ${statusText}`)} ${theme.fg("dim", `(${metaParts.join(" · ")})`)}`;
+						const communicating = w.steeringQueued || w.status === "waiting";
+						const commDot = theme.fg(communicating ? "warning" : "dim", communicating ? "●" : "○");
+						const line = `  ${commDot} ${badge} ${theme.fg("accent", `#${w.id}`)} ${theme.fg("dim", `${roleDef.icon} ${w.role.padEnd(7)}`)} ${theme.fg("text", truncate(w.title, 26))} ${theme.fg(statusColor, `· ${statusText}`)} ${theme.fg("dim", `(${metaParts.join(" · ")})`)}`;
 						lines.push(truncateToWidth(line, safeW));
 					}
 
@@ -405,6 +412,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			goalId?: number;
 			goalTitle?: string;
 			goalObjective?: string;
+			reviseGoal?: boolean;
 			constraints?: string;
 			successCriteria?: string;
 			phase: GoalPhase;
@@ -415,6 +423,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	): { goalId: number; worker: WorkerRecord } {
 		const goal = board.ensureGoal({
 			goalId: params.goalId,
+			reviseGoal: params.reviseGoal,
 			title: params.goalTitle ?? params.title,
 			objective: params.goalObjective?.trim() || params.goalTitle?.trim() || params.task,
 			constraints: params.constraints,
@@ -756,6 +765,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			title: Type.String({ description: "Short 3-6 word title shown in the bar above input" }),
 			task: Type.String({ description: "This agent's specific contribution, not the full shared goal" }),
 			goalObjective: Type.Optional(Type.String({ pattern: "\\S", description: "Shared outcome the user wants, independent of the first task" })),
+			reviseGoal: Type.Optional(Type.Boolean({ description: "Only when the director explicitly changes the outcome or permissions: revise the existing goalId using goalObjective and supplied constraints/successCriteria. Omitted limits are preserved; active workers stay on their original goal." })),
 			constraints: Type.Optional(Type.String({ pattern: "\\S", description: "Scope, permissions and behavior to preserve across tasks" })),
 			successCriteria: Type.Optional(Type.String({ pattern: "\\S", description: "Observable checks for the combined result" })),
 			phase: Type.Optional(
@@ -783,6 +793,10 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					? "verifying"
 					: "executing";
 
+			if (params.reviseGoal && (!params.goalId || !params.goalObjective?.trim())) {
+				throw new Error("A mandate revision requires an existing goalId and explicit goalObjective.");
+			}
+
 			if (phase === "executing") {
 				const blocked = board.pendingApprovalForGoal({
 					goalId: params.goalId,
@@ -800,6 +814,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				goalId: params.goalId,
 				goalTitle: params.goalTitle,
 				goalObjective: params.goalObjective,
+				reviseGoal: params.reviseGoal,
 				constraints: params.constraints,
 				successCriteria: params.successCriteria,
 				phase,

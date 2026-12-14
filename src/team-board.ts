@@ -118,6 +118,7 @@ export interface WorkerRecord {
 	activeTools: Map<string, { name: string; startedAt: number; lastUpdateAt: number; alerted: boolean }>;
 	totalTokens?: number;
 	directSteerCount?: number;
+	steeringQueued?: boolean;
 	recentSteps: string[];
 	outsideEditPaths: Set<string>;
 	checkInCount: number;
@@ -159,23 +160,40 @@ export class TeamBoard {
 
 	ensureGoal(input: GoalPurpose & {
 		goalId?: number;
+		reviseGoal?: boolean;
 		title: string;
 		phase: GoalPhase;
 		needsGoalCheck: boolean;
 	}): GoalRecord {
+		const parent = input.goalId === undefined ? undefined : this.goals.get(input.goalId);
+		if (input.reviseGoal && !parent) throw new Error("Revising a mandate requires an existing goalId.");
+		if (input.reviseGoal && this.pendingApprovalForGoal({ goalId: input.goalId })) {
+			throw new Error("Resolve the pending Go or director decision before revising this goal.");
+		}
+		const purpose = parent ? {
+			objective: input.reviseGoal ? input.objective : parent.objective,
+			constraints: input.reviseGoal ? input.constraints ?? parent.constraints : parent.constraints,
+			successCriteria: input.reviseGoal ? input.successCriteria ?? parent.successCriteria : parent.successCriteria,
+		} : input;
+
 		const reuseIfCompatible = (existing: GoalRecord | undefined, allowDone: boolean): GoalRecord | null => {
 			if (!existing) return null;
 			if (!allowDone && existing.phase === "done") return null;
 			const activeSameGoal = this.activeWorkersForGoal(existing.id);
 			const hasConflictingPhase = activeSameGoal.some((w) => w.phase !== input.phase);
-			if (hasConflictingPhase) return null;
+			if (hasConflictingPhase || (input.reviseGoal && activeSameGoal.length > 0)) return null;
+			if (input.reviseGoal) {
+				Object.assign(existing, purpose);
+				existing.phase = input.phase;
+				existing.summary = undefined;
+				existing.finishedAt = undefined;
+			}
 			if (existing.phase === "done") existing.phase = input.phase;
 			if (input.needsGoalCheck) existing.needsGoalCheck = true;
 			this.emit();
 			return existing;
 		};
 
-		const parent = input.goalId === undefined ? undefined : this.goals.get(input.goalId);
 		if (parent) {
 			const reused = reuseIfCompatible(parent, true);
 			if (reused) return reused;
@@ -192,8 +210,7 @@ export class TeamBoard {
 			}
 		}
 
-		// A phase split creates a new run, not a new objective.
-		const purpose = parent ?? input;
+		// Preserve the mandate on phase splits unless the director explicitly revised it.
 		const goal: GoalRecord = {
 			id: this.nextGoalId++,
 			title: input.title.trim() || truncate(purpose.objective, 44),
@@ -331,6 +348,13 @@ export class TeamBoard {
 		this.emit();
 	}
 
+	setSteeringQueued(workerId: number, queued: boolean): void {
+		const worker = this.workers.get(workerId);
+		if (!worker || (worker.status !== "running" && worker.status !== "waiting")) return;
+		worker.steeringQueued = queued;
+		this.emit();
+	}
+
 	recordTokenUsage(workerId: number, totalTokens: number): void {
 		const w = this.workers.get(workerId);
 		if (!w) return;
@@ -412,6 +436,7 @@ export class TeamBoard {
 		w.status = status;
 		w.finishedAt = Date.now();
 		w.activeTools.clear();
+		w.steeringQueued = false;
 		if (status === "done") {
 			w.summary = detail;
 			w.activity = "done";
@@ -570,37 +595,6 @@ export class TeamBoard {
 			resolve: input.resolve,
 		};
 
-		this.dialogQueue.push(item);
-		this.emit();
-		return item;
-	}
-
-	enqueueQuestion(input: {
-		workerId: number;
-		question: string;
-		context?: string;
-		options?: DialogOption[];
-		resolve: (answer: string) => void;
-	}): PendingQuestionDialog | null {
-		const w = this.workers.get(input.workerId);
-		if (!w) return null;
-
-		const item: PendingQuestionDialog = {
-			kind: "question",
-			id: `q-${w.id}-${Date.now()}`,
-			goalId: w.goalId,
-			workerId: w.id,
-			workerRole: w.role,
-			workerTitle: w.title,
-			question: input.question,
-			context: input.context,
-			options: input.options ?? [],
-			createdAt: Date.now(),
-			resolve: input.resolve,
-		};
-
-		w.status = "waiting";
-		w.activity = `waiting: ${truncate(input.question, 38)}`;
 		this.dialogQueue.push(item);
 		this.emit();
 		return item;
@@ -1036,6 +1030,10 @@ export function phaseLabel(phase: GoalPhase): string {
 export function workerStatusLabel(worker: WorkerRecord, board?: TeamBoard): string {
 	switch (worker.status) {
 		case "running":
+			if (worker.steeringQueued) {
+				const tools = Array.from(worker.activeTools.values(), tool => tool.name).join(", ");
+				return `steering queued (${tools || "next turn"})`;
+			}
 			return "working";
 		case "waiting":
 			if (!board) return "waiting";

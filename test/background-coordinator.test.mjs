@@ -112,6 +112,36 @@ describe("BackgroundCoordinator", () => {
 		assert.equal(workerAnswer, null);
 	});
 
+	it("uses the latest mandate when a queued handoff contains obsolete permissions", async () => {
+		const board = new TeamBoard();
+		const goal = board.ensureGoal({ title: "Release", objective: "Inspect", constraints: "No push", phase: "explore", needsGoalCheck: false });
+		const ready = Promise.withResolvers();
+		const fake = createFakeSession(() => {});
+		const coord = new BackgroundCoordinator({ pi: fakePi, board, createSession: () => ready.promise, onSummary() {} });
+		coord.enqueue({ kind: "handoff", goalId: goal.id, prompt: "Earlier handoff: No push" });
+		board.ensureGoal({ goalId: goal.id, reviseGoal: true, title: "Release", objective: "Publish fix", constraints: "Push authorized", phase: "executing", needsGoalCheck: false });
+		ready.resolve(fake.session);
+		await waitUntil(() => !coord.isBusy());
+		assert.match(fake.prompts[0], /^\[Current goal mandate/);
+		assert.match(fake.prompts[0], /Publish fix/);
+		assert.match(fake.prompts[0], /Push authorized/);
+		assert.ok(fake.prompts[0].indexOf("Push authorized") < fake.prompts[0].indexOf("Earlier handoff"));
+	});
+
+	it("exposes the current communication event without attributing queued work to it", async () => {
+		const gate = Promise.withResolvers();
+		const fake = createFakeSession(() => gate.promise);
+		const coord = new BackgroundCoordinator({ pi: fakePi, board: new TeamBoard(), createSession: async () => fake.session, onSummary() {} });
+		assert.equal(coord.currentEvent(), null);
+		coord.enqueue({ kind: "question", goalId: 1, prompt: "Question" });
+		coord.enqueue({ kind: "handoff", goalId: 2, prompt: "Handoff" });
+		assert.deepEqual(coord.currentEvent(), { kind: "question", goalId: 1 });
+		assert.equal(coord.pendingCount(), 1);
+		gate.resolve();
+		await waitUntil(() => !coord.isBusy());
+		assert.equal(coord.currentEvent(), null);
+	});
+
 	it("suppresses summary cards when the coordinator queues a Go dialog or replies SILENT", async () => {
 		const board = new TeamBoard();
 		const g1 = board.ensureGoal({ title: "SEO", objective: "Undersøk meta", phase: "explore", needsGoalCheck: false });

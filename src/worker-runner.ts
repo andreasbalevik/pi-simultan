@@ -22,6 +22,7 @@ import {
 } from "./config.ts";
 import type { CoordinatorSession } from "./background-coordinator.ts";
 import { runWorkerSession } from "./worker-lifecycle.ts";
+import { scoutToolGuard } from "./scout-tools.ts";
 import type { LogFn } from "./logger.ts";
 import {
 	type CheckInVerdict,
@@ -346,6 +347,8 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				? [createCodemodeExtension({ models: false })]
 				: [];
 
+			if (role === "scout") extensionFactories.push(scoutToolGuard);
+
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: ctx.cwd,
 				agentDir,
@@ -400,6 +403,8 @@ export function spawnWorker(opts: SpawnWorkerOptions): WorkerRecord {
 				if (event.type === "agent_start" && signal.aborted) {
 					// A stop during prompt preflight can precede Pi creating the active run.
 					created.session.agent.abort();
+				} else if (event.type === "queue_update") {
+					board.setSteeringQueued(worker.id, event.steering.length > 0);
 				} else if (event.type === "tool_execution_start") {
 					if (event.toolName === "bash") usedBash = true;
 					onLog?.("worker_tool_start", {

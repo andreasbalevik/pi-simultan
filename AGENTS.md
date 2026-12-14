@@ -1,9 +1,9 @@
-# Arbeidsregler for pi-simultan
+# Working rules for pi-simultan
 
-Les `VISION.md` og `TESTING-RESULTS.md` før du analyserer logger, planlegger endringer eller bygger nye funksjoner.
+Read `VISION.md` and `TESTING-RESULTS.md` before analyzing logs, planning changes or building new features.
 
-## Ta vare på research og funn (`TESTING-RESULTS.md`)
+## Keep research and findings (`TESTING-RESULTS.md`)
 
-- **Lagre nye funn:** Når du analyserer simultan-logger (`~/.pi/agent/simultan-logs/`), friksjonsnotater eller live-testing, skal konkrete funn, bevis (loggfil/kode) og uavklarte idéer lagres i `TESTING-RESULTS.md` — så innsikt ikke forsvinner mellom økter.
-- **Ta stilling til det som ligger der:** Gå gjennom åpne punkter i `TESTING-RESULTS.md` før du foreslår nye tiltak, så vi bygger videre på eksisterende funn i stedet for å gjenoppdage dem.
-- **Hold filen ryddig:** Når et funn er fikset, verifisert eller ikke lenger relevant, oppdater eller fjern punktet i `TESTING-RESULTS.md` i samme endring. Ikke la utdaterte punkter hope seg opp.
+- **Save new findings:** When you analyze simultan logs (`~/.pi/agent/simultan-logs/`), friction notes or live testing, save concrete findings, evidence (log file/code) and open ideas in `TESTING-RESULTS.md`, so insight is not lost between sessions.
+- **Review what is there:** Go through the open items in `TESTING-RESULTS.md` before proposing new actions, so we build on existing findings instead of rediscovering them.
+- **Keep the file tidy:** When a finding is fixed, verified or no longer relevant, update or remove the item in `TESTING-RESULTS.md` in the same change. Do not let stale items pile up.

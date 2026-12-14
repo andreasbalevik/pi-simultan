@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { LogFn } from "./logger.ts";
-import type { ReviewResult, TeamBoard } from "./team-board.ts";
+import { formatGoalBrief, type ReviewResult, type TeamBoard } from "./team-board.ts";
 
 export type CoordinatorEventKind = "handoff" | "question" | "decision" | "go-adjust" | "checkin";
 
@@ -71,6 +71,10 @@ export class BackgroundCoordinator {
 
 	pendingCount(): number {
 		return this.queue.length;
+	}
+
+	currentEvent(): Pick<CoordinatorEvent, "kind" | "goalId"> | null {
+		return this.activeEvent ? { kind: this.activeEvent.kind, goalId: this.activeEvent.goalId } : null;
 	}
 
 	enqueue(event: CoordinatorEvent): void {
@@ -195,9 +199,13 @@ export class BackgroundCoordinator {
 					});
 
 					const directorCtx = this.opts.getDirectorContext?.().trim();
-					const prompt = directorCtx
+					const goal = this.opts.board.getGoal(event.goalId);
+					const mandate = goal
+						? `[Current goal mandate — supersedes older goal fields in this session; not a new work order.]\n${formatGoalBrief(goal)}\n\n`
+						: "";
+					const prompt = mandate + (directorCtx
 						? `[Read-only director actions — informational only; main chat handles director messages. Do NOT dispatch or steer work based on this block.]\n${directorCtx}\n\n${event.prompt}`
-						: event.prompt;
+						: event.prompt);
 					await session.prompt(prompt);
 					if (gen !== this.generation) break;
 

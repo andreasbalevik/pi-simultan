@@ -1,36 +1,40 @@
-# Visjon og mål: pi-simultan
+# Vision: pi-simultan
 
-## Problemet vi løser
-Når Pi jobber med en oppgave, blir du stående og vente. Nye tanker må i kø, og når Pi først får dem med seg, har arbeidet ofte kommet for langt til at det er lett å justere kursen.
+## Problem
 
-## Hva vi vil oppnå (overordnet mål)
-Du skal alltid være i kommando og aldri vente på at én oppgave blir ferdig før du sender inn neste.
+While Pi works on a task, you wait. New thoughts queue up, and by the time Pi receives them, the work has often gone too far to redirect easily.
 
-- **Input-feltet er som regel fritt:** Bakgrunnsarbeid, oppfølging og overleveringer skal ikke låse chatten eller sette meldingene dine i kø. Du skal når som helst kunne sparre, tydeliggjøre hva du ønsker, eller sette i gang og styre nye spor.
-- **Synlige, adskilte spor:** Du skal alltid se hvilke ulike spor/mål du jobber med samtidig, og status på hvert av dem.
-- **Beslutninger bundet til riktig arbeider:** Alt du må ta stilling til skal være tydelig knyttet til akkurat den arbeideren og det sporet som jobber med saken — slik at du aldri svarer på feil oppgave ved et uhell.
-- **Koordinator og assistent tar unna støyen:** Rutinespørsmål, sjekker og detaljer som ikke trenger din vurdering håndteres under panseret, slik at bare reelle valg og avklaringer løftes opp til deg.
+## Goal
 
-## Slik skal det føles å bruke
-- **Enkelt og lettvektig:** En liten plugin som gjør mye, uten tunge prosesser, støy eller unødvendige valg. Ting skal bare fungere ut av boksen, og kunne slås av og på uten omstart.
-- **Kun tre tydelige roller:** `scout` (effektiv og rask), `worker` (balansert gjennomfører) og `advisor` (grundig og kritisk).
-- **Dynamisk etter omfang:** Små, tydelige oppgaver skal flyte rett gjennom uten seremoni. Større eller uklare mål skal utforskes først, og løfte en tydelig beslutning til deg før noe faktisk endres.
-- **Koordinator som sparringspartner og proxy:** Ikke alt skal delegeres med én gang. Koordinatoren hjelper deg å avklare hva du vil, gir balansert pushback når bevisene tyder på en enklere vei, og tilpasser arbeidsformen til oppgaven.
-- **Samarbeid, ikke siloer:** De som jobber samtidig skal ha oversikt over helheten og hverandre, så parallelle oppgaver drar i samme retning.
-- **Tydelige avklaringer uten avbrytelser:** Når en arbeider lurer på noe viktig eller et mål er klart for gjennomføring, får du en egen, tydelig dialog rettet mot akkurat den saken — aldri blandet i chatten, og aldri så den avbryter deg midt i en setning.
-- **Ryddig avslutning:** Når et mål er i mål, får du en kort og ærlig oppsummering av hva som faktisk ble levert, hva som er verifisert, og hva som eventuelt gjenstår.
+You can always give commands and never wait for one task to finish before sending the next.
 
-## Hvordan vi velger roller og fagstøtte
+- **Input stays free:** background work, follow-ups and handoffs never lock the chat or queue your messages. You can discuss, clarify or start and steer new tracks at any time.
+- **Visible, separate tracks:** you always see which goals run in parallel and the status of each.
+- **Decisions tied to the right worker:** every decision is clearly linked to the worker and track handling it, so you never answer the wrong task.
+- **The coordinator filters the noise:** routine questions, checks and details that do not need your judgment are handled internally. Only real choices reach you.
 
-[Purpose-driven agents](README.md#purpose-driven-agents) beskriver arbeidsformen. Koordinatoren ivaretar brukerens mål, også når hver agent har løst sin egen oppgave. Ved parallelle endringer må noen kontrollere samspillet. En Worker kan integrere delene, og en Advisor kan etterprøve resultatet. Vi trenger først en ny rolle hvis gjentatte problemer krever et eget ansvar, andre fullmakter eller andre verktøy.
+## Experience
 
-Vi bruker prinsippene som hjelp til å utforme korte instrukser, ikke som en leseliste for hver agent. Tre spørsmål er særlig nyttige når løsningen virker opplagt:
+- **Simple and lightweight:** a small plugin that does a lot, without heavy processes, noise or unnecessary choices. It works out of the box and can be toggled without restart.
+- **Three roles only:** `scout` (efficient, fast), `worker` (balanced implementer) and `advisor` (thorough, critical).
+- **Scaled to the task:** small, clear tasks flow straight through. Larger or unclear goals are explored first, and a clear decision is raised to you before anything changes.
+- **Coordinator as sparring partner and proxy:** not everything is delegated at once. The coordinator helps clarify your intent, pushes back with balance when evidence points to a simpler path, and adapts the workflow to the task.
+- **Collaboration, not silos:** agents working at the same time share an overview of the whole and of each other, so parallel tasks pull in the same direction.
+- **Clear questions without interruptions:** when a worker needs an important answer or a goal is ready to execute, you get a separate dialog for that specific item. It never mixes into the chat and never interrupts you mid-sentence.
+- **Clean finish:** when a goal is complete, you get a short, honest summary of what was delivered, what is verified and what remains.
 
-- Hva observerte vi, og hva antok vi om årsaken?
-- Hva forteller uventet motstand om løsningen eller garantien vi må bevare?
-- Hvem får mer arbeid eller risiko hvis vi forenkler her?
+## Roles and skills
 
-La en skill dekke et konkret kunnskapshull. Vi hentet råd om delt kode og regresjonstester fra `balevikit-developer` og `balevikit-junit` i `copilot-skill`, men lot språkspesifikke eksempler og regler som rollene allerede dekker, ligge. Før vi utvider fagstøtten, skal vi undersøke om agenten bruker den og om resultatet blir bedre. Se [måleplan og åpne funn](TESTING-RESULTS.md).
+See [Roles](README.md#roles) for the working model. The coordinator owns the user's goal, even when each agent has finished its own task. Parallel changes need someone to check how the parts interact: a worker can integrate them, and an advisor can verify the result. Add a new role only when recurring problems need their own responsibility, different authority or different tools.
 
-## Hovedprinsipp for videre arbeid
-Aldri bli et byråkratisk hinder. Velg alltid den enkleste løsningen som gir overblikk, fart og kvalitet — og bevis verdien i praksis før vi legger på flere funksjoner.
+Use the principles to write short instructions, not as a reading list for each agent. Three questions help when a solution looks obvious:
+
+- What did we observe, and what did we assume about the cause?
+- What does unexpected resistance tell us about a guarantee we must keep?
+- Who gets more work or risk if we simplify here?
+
+Add a skill only to cover a concrete knowledge gap. We took guidance on shared code and regression tests from `balevikit-developer` and `balevikit-junit` in `copilot-skill`, and left language-specific examples and rules that roles already cover. Before expanding skill support, check whether agents use it and whether results improve. See [test plan and open findings](TESTING-RESULTS.md).
+
+## Guiding principle
+
+Never become a bureaucratic obstacle. Choose the simplest solution that gives overview, speed and quality, and prove its value in practice before adding features.

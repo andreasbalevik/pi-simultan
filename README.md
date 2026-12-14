@@ -1,88 +1,63 @@
 # pi-simultan
 
-Du kan gi Pi flere oppdrag samtidig, stille spørsmål og justere kursen mens arbeidet pågår. Koordinatoren holder chatten ledig og viser hvem som jobber med hvert mål. Du avgjør hva som skal gjøres.
+Parallel subagents for Pi. Run several tasks at once, answer questions and change direction while work runs. The coordinator keeps the chat free and shows who works on each goal. You decide what gets done.
 
-## Purpose-driven agents
+## Roles
 
-> Give every agent a purpose, not a personality.
->
-> Define the outcome, preserve the constraints, and let the agent choose the simplest responsible path.
->
-> Use evidence to resolve uncertainty. Use independent judgment to challenge important decisions.
->
-> Coordinate around shared goals, not individual activity.
->
-> **The work is not successful because the agents finished. It is successful because the user's goal was achieved.**
-
-### Ett mål, ulike oppgaver
-
-Tenk deg at tre nettsteder vedlikeholder hver sin kopi av samme mal. Du vil rette feil ett sted og beholde utseendet på alle tre. Å flytte en fil er en **oppgave**. At én rettelse nå virker på alle tre nettstedene uten lokale tilpasninger, er **målet**. At utseendet skal være uendret, er en **begrensning**. En sammenligning av alle tre før og etter kan vise om løsningen holder.
-
-En rolle beskriver ansvar. En skill gir fagkunnskap til en bestemt oppgave. En Worker som trenger hjelp med testing, blir ikke en ny type agent.
-
-| Ansvar | Spørsmål | Når det trengs |
+| Role | Question | Does |
 |---|---|---|
-| Koordinator · Align | Løser vi fortsatt det riktige problemet? | Tolker ønsket ditt, fordeler arbeidet og vurderer det samlede resultatet. |
-| `scout` · Discover | Hva vet vi egentlig? | Undersøker uten å endre filer. Stopper når du har grunnlag for å velge neste steg. |
-| `worker` · Deliver | Hva er det minste som løser hele oppgaven? | Gjennomfører og kontrollerer endringen, også samspillet mellom deler når det trengs. |
-| `advisor` · Challenge | Hvordan kan dette fortsatt være feil? | Etterprøver resultatet uavhengig, uten å endre filer. Viser konkrete konsekvenser eller sier at det ikke er grunnlag for innvendinger. |
+| Coordinator | Are we still solving the right problem? | Interprets your request, assigns work, reviews the overall result. |
+| `scout` | What do we actually know? | Investigates without editing files. |
+| `worker` | What is the smallest change that solves the task? | Implements and checks the change. |
+| `advisor` | How could this still be wrong? | Checks the result independently, without editing files. |
 
-### Fagstøtte ved behov
+Only workers get the [simultan-developer](src/skills/simultan-developer/SKILL.md) skill, for bug fixes, shared behavior changes and regression tests.
 
-Bare Worker får tilbud om [simultan-developer](src/skills/simultan-developer/SKILL.md). Pi viser navn, beskrivelse og filsti. Worker leser veiledningen ved feilretting, endringer i delt oppførsel og regresjonstester. En enkel tekstendring trenger den ikke.
+## Workflow
 
-Veiledningen dekker det rolleinstruksen ikke konkretiserer: når regler bør deles, hvordan en feil kan gjenskapes og hva testen må bevise. For eksempel er ikke HTTP 400 nok hvis en avvist endring likevel ble lagret. Veiledningen følger med utvidelsen. Du trenger ingen ekstra installasjon, og bakgrunnsagentene arver ikke hele skill-biblioteket ditt.
+- **Question:** the coordinator answers, or a scout investigates.
+- **Small fix:** one worker. Independent tasks run in parallel. Work on the same files runs in order.
+- **Larger or risky change:** a scout investigates first. You approve the plan in the Go dialog before any edit. High-risk plans include targeted tests and independent review: the advisor checks after implementation. Otherwise the Go dialog offers **Run execution + quick goal check (advisor) afterwards**, which runs that advisor check. The check runs only when implementation finishes without errors or stops. Its verdict sets the ✓/✗/? mark under Done status.
+- **Decisions:** routine questions go to the coordinator. Real decisions appear in a dialog for the relevant task. Use Tab to scroll long dialogs. `/team` shows who answered.
 
-### Hva følger med oppdraget?
+Each agent gets its own `task`. The coordinator sets the shared `goalObjective`, `constraints` and `successCriteria`. View them in `/team` or the Go dialog. Follow-ups preserve this mandate. When you explicitly change the goal or permissions, the coordinator uses `reviseGoal: true` with the existing `goalId`, new objective and updated limits. Omitted limits survive; active workers keep their original track. Pending Go or decisions must be resolved first.
 
-Koordinatoren beskriver det felles målet (`goalObjective`), grensene (`constraints`) og hvordan resultatet kan kontrolleres (`successCriteria`). Hver agent får sin egen `task`. Du trenger ikke skrive en mal. Du ser målet i `/team` og Go-dialogen. Senere oppgaver på samme mål beholder det opprinnelige grunnlaget.
+The live bar shows the coordinator's event, goal and queue on a separate row. Communication dots are yellow for questions, plan adjustments or queued steering, green for decision follow-up and accent-colored for other active coordination. An empty dot means no active communication. Worker status identifies queued steering and running tools; steering does not interrupt tools.
 
-`done` betyr at kjøringen er avsluttet. Oppsummeringen har en nøytral prikk uten målsjekk. Ved en uavhengig målsjekk viser den Advisors vurdering:
+Scout returns concise findings with paths, line numbers and exact citations. Its `bash` calls are capped at 30 seconds; tighter limits survive. This is not a total time limit for Scout or `codemode`.
 
-| Merke | Betydning |
+### Done status
+
+`done` means the run ended. The summary shows a neutral dot unless an advisor checked the goal:
+
+| Mark | Meaning |
 |---|---|
-| ✓ verified | Alle som kontrollerte målet, meldte at kriteriene var oppfylt og oppga både kontroll og resultat. |
-| ✗ unmet | Minst én kontroll fant et konkret avvik. |
-| ? unverified | Kontrollen ble avbrutt, feilet eller ga ikke en tydelig konklusjon. |
+| ✓ verified | All checkers confirmed the criteria and gave both the check and the result. |
+| ✗ unmet | At least one check found a concrete gap. |
+| ? unverified | The check was aborted, failed or was inconclusive. |
 
-Merket gjengir vurderingen. Pi kjører ikke kontrollene på nytt for å bekrefte svaret.
+The mark shows the advisor's verdict. Pi does not rerun the checks.
 
-### Fem prinsipper
+## Commands
 
-1. **Understand before acting.** Skill det du har observert fra forklaringen du antar. Endre vurderingen når du får bedre belegg.
-2. **Question before adding.** Undersøk om behovet allerede er dekket. Blir arbeidet overraskende vanskelig, sjekk antakelsene og hva en eventuell sperre beskytter før du gjør mer.
-3. **Change only what matters.** Hver endring skal bidra til det avtalte resultatet. Bevar andres arbeid, kontrakter og sikkerhetsmekanismer.
-4. **Optimize the whole.** En enklere mal hjelper lite hvis hvert nettsted må kompensere med mer kode. Følg kostnaden og risikoen videre til brukere og vedlikeholdere.
-5. **Verify before claiming.** Kontroller ønsket oppførsel og hva som skjer når noe går galt. Oppgi hva kontrollene viste og hva som fortsatt er usikkert.
-
-### Slik velges arbeidsformen
-
-Bruk så få agenter som oppgaven forsvarlig krever. En ekstra agent skal bidra med kunnskap, kapasitet eller en uavhengig vurdering. Rollene er ikke en fast rekkefølge.
-
-- **Et spørsmål** kan koordinatoren ofte svare på selv. En undersøkelse gir ikke tillatelse til å endre kode.
-- **En liten rettelse** kan gå direkte til én Worker. Uavhengige oppgaver kan kjøres parallelt. Arbeid i samme filer skjer i rekkefølge.
-- **En større eller risikofylt endring** undersøkes først. Du godkjenner planen i Go-dialogen før redigering. Ved høy risiko skal planen inkludere målrettede tester og uavhengig gjennomgang. Du kan også velge en egen målsjekk i Go-dialogen. Advisor starter etter at gjennomføringen er avsluttet uten feil eller stopp.
-
-Koordinatoren avklarer rutinespørsmål selv. Reelle valg vises i en egen dialog for riktig oppdrag når du ikke skriver. Bruk Tab for å bla i en lang dialog. `/team` viser hvem som svarte. Du kan slå av og på utvidelsen med `/simultan off` og `/simultan on` uten omstart.
-
-Vi vurderer resultatet før vi teller tid, tokens eller verktøykall. Tre vellykkede bygg viser for eksempel ikke at nettstedene ser like ut som før.
-
-## Hurtigveier og kommandoer
-
-| Kommando / snarvei | Effekt |
+| Command / shortcut | Effect |
 |---|---|
-| `/simultan [on\|off\|status\|clear]` | Slå på/av live, vis status, eller rydd ferdige arbeidere |
-| `/simultan log [on\|off]` | Slå av/på full I/O-logging til `~/.pi/agent/simultan-logs/` (default på) |
-| `/simultan note <tekst>` | Lagre et raskt friksjonsnotat i aktiv logg |
-| `Ctrl+Q` eller `/q` | Åpne neste ventende spørsmål eller Go-beslutning |
-| `/stop [id\|all]` | Stopp én arbeider eller alle |
-| `/team` | Vis oversikt over aktive mål, arbeidere og beslutninger |
-| `#2 <beskjed>` | Styr arbeider #2 direkte på 0 ms |
-| `scout: <oppgave>` / `worker: <oppgave>` / `advisor: <oppgave>` | Start en arbeider direkte i bakgrunnen |
+| `/simultan [on\|off\|status\|clear]` | Toggle live view, show status, or clear finished workers. |
+| `/simultan log [on\|off]` | Toggle full I/O logging to `~/.pi/agent/simultan-logs/` (on by default). |
+| `/simultan note <text>` | Save a quick friction note to the active log. |
+| `Ctrl+Q` or `/q` | Open the next pending question or Go decision. |
+| `/stop [id\|all]` | Stop one worker or all workers. |
+| `/team` | Show active goals, workers and decisions. |
+| `#2 <message>` | Send a message directly to worker #2. |
+| `scout: <task>` / `worker: <task>` / `advisor: <task>` | Start a worker in the background. |
 
-## Valgfri konfigurasjon (`~/.pi/agent/simultan.json` eller `.pi/simultan.json`)
+Turn the extension on or off with `/simultan on` and `/simultan off`. No restart needed.
 
-Standard er å arve aktiv modell i Pi med ulik reasoning (`scout: low`, `worker: medium`, `advisor: high`). Du kan overstyre modell og reasoning per rolle ved behov:
+## Configuration (optional)
+
+File: `~/.pi/agent/simultan.json` or `.pi/simultan.json`.
+
+By default, roles inherit the active Pi model with these reasoning levels: `scout: medium`, `worker: medium`, `advisor: high`. Override model or reasoning per role if needed:
 
 ```json
 {
@@ -97,28 +72,20 @@ Standard er å arve aktiv modell i Pi med ulik reasoning (`scout: low`, `worker:
 }
 ```
 
-## Installasjon og nye versjoner
-
-Installer fra GitHub:
+## Install and update
 
 ```bash
 pi install git:github.com/andreasbalevik/pi-simultan
-```
-
-Oppgrader i Pi:
-
-```bash
 pi update --extensions
 ```
 
-Slipp en ny versjon:
+## Release
 
 ```bash
-npm version patch --no-git-tag-version   # eller minor / major
-# Legg til ny seksjon `## [x.y.z] - YYYY-MM-DD` øverst i CHANGELOG.md
+npm version patch --no-git-tag-version   # or minor / major
+# Add a `## [x.y.z] - YYYY-MM-DD` section at the top of CHANGELOG.md
 git add package.json CHANGELOG.md
 git commit -m "Release v$(node -p 'require(\"./package.json\").version')"
 git tag -m "Release v$(node -p 'require(\"./package.json\").version')" "v$(node -p 'require(\"./package.json\").version')"
 git push && git push --tags
 ```
-

@@ -178,6 +178,74 @@ describe("TeamBoard", () => {
 		assert.equal(approved.successCriteria, plan.successCriteria);
 	});
 
+	it("carries explicit mandate revisions from analysis through authorized edits and publishing", () => {
+		const board = new TeamBoard();
+		const goal = board.ensureGoal({ title: "Release", objective: "Investigate", constraints: "Read only; no push", successCriteria: "Cite findings", phase: "explore", needsGoalCheck: false });
+		const scout = board.addWorker({ goalId: goal.id, role: "scout", title: "Inspect", task: "Find cause" });
+		board.finishWorker(scout.id, "done", "Found cause");
+		const edited = board.ensureGoal({ goalId: goal.id, reviseGoal: true, title: "Release", objective: "Fix cause", constraints: "Edits authorized; no push", successCriteria: "Tests pass", phase: "executing", needsGoalCheck: false });
+		assert.equal(edited.id, goal.id);
+		assert.equal(edited.objective, "Fix cause");
+		assert.equal(edited.constraints, "Edits authorized; no push");
+		assert.equal(edited.successCriteria, "Tests pass");
+		const published = board.ensureGoal({ goalId: goal.id, reviseGoal: true, title: "Release", objective: "Publish fix", constraints: "Push authorized; no force push", phase: "executing", needsGoalCheck: false });
+		assert.equal(published.constraints, "Push authorized; no force push");
+		assert.equal(published.successCriteria, "Tests pass", "omitted criteria survive a revision");
+		assert.match(board.formatTeamSnapshot(), /Publish fix/);
+		assert.doesNotMatch(board.formatTeamSnapshot(), /Read only; no push/);
+	});
+
+	it("isolates a revised mandate from active workers and unrelated same-title goals", () => {
+		const board = new TeamBoard();
+		const goal = board.ensureGoal({ title: "Release", objective: "Investigate", constraints: "Read only", phase: "explore", needsGoalCheck: false });
+		board.addWorker({ goalId: goal.id, role: "scout", title: "Inspect", task: "Find cause" });
+		const unrelated = board.ensureGoal({ title: "Release", objective: "Other release", phase: "executing", needsGoalCheck: false });
+		const revised = board.ensureGoal({ goalId: goal.id, reviseGoal: true, title: "Release", objective: "Publish", constraints: "Push authorized", successCriteria: "Remote commit matches", phase: "executing", needsGoalCheck: false });
+		assert.notEqual(revised.id, goal.id);
+		assert.notEqual(revised.id, unrelated.id);
+		assert.equal(goal.constraints, "Read only");
+		assert.equal(revised.objective, "Publish");
+		assert.equal(revised.constraints, "Push authorized");
+		assert.equal(revised.successCriteria, "Remote commit matches");
+		assert.throws(() => board.ensureGoal({ reviseGoal: true, title: "Release", objective: "Publish", phase: "executing", needsGoalCheck: false }), /existing goalId/);
+	});
+
+	it("rejects mandate revisions while Go or a director decision is pending", () => {
+		for (const kind of ["go", "decision"]) {
+			const board = new TeamBoard();
+			const goal = board.ensureGoal({ title: "Release", objective: "Inspect", constraints: "No push", phase: "explore", needsGoalCheck: false });
+			if (kind === "go") goal.requiresGo = true;
+			else board.enqueueDecisionDialog({ goalId: goal.id, title: "Publish?", why: "Changes remote", recommendation: "Wait", options: [{ label: "Wait" }], resolve() {} });
+			assert.throws(() => board.ensureGoal({ goalId: goal.id, reviseGoal: true, title: "Release", objective: "Publish", constraints: "Push authorized", phase: "explore", needsGoalCheck: false }), /pending Go or director decision/);
+			assert.equal(goal.objective, "Inspect");
+			assert.equal(goal.constraints, "No push");
+			assert.equal(board.listGoals().length, 1);
+		}
+	});
+
+	it("shows queued steering until the worker consumes it, including parallel tools", () => {
+		const board = new TeamBoard();
+		const w = board.addWorker({ goalId: 1, role: "scout", title: "Inspect", task: "Search" });
+		board.recordToolStep(w.id, "search", { toolCallId: "a", toolName: "bash" });
+		board.recordToolStep(w.id, "read", { toolCallId: "b", toolName: "read" });
+		board.setSteeringQueued(w.id, true);
+		assert.equal(workerStatusLabel(w, board), "steering queued (bash, read)");
+		board.finishTool(w.id, "b");
+		assert.equal(workerStatusLabel(w, board), "steering queued (bash)");
+		board.finishTool(w.id, "a");
+		assert.equal(workerStatusLabel(w, board), "steering queued (next turn)");
+		w.status = "waiting";
+		board.setSteeringQueued(w.id, false);
+		assert.equal(w.steeringQueued, false);
+		w.status = "running";
+		assert.equal(workerStatusLabel(w, board), "working");
+		board.setSteeringQueued(w.id, true);
+		board.finishWorker(w.id, "done");
+		board.setSteeringQueued(w.id, true);
+		assert.equal(w.steeringQueued, false);
+		assert.equal(workerStatusLabel(w, board), "done");
+	});
+
 	it("starts the requested review once, only for successful work while enabled", () => {
 		for (const [status, enabled, requested, expected] of [
 			["done", true, true, true],
@@ -208,13 +276,17 @@ describe("TeamBoard", () => {
 		const w = board.addWorker({ goalId: g.id, role: "scout", title: "Recon", task: "inspect" });
 
 		let receivedAnswer = "";
-		const q = board.enqueueQuestion({
+		const question = board.enqueueAssistantQuestion({
 			workerId: w.id,
 			question: "Use Redis or in-memory?",
 			options: [{ label: "In-memory" }],
 			resolve: (ans) => { receivedAnswer = ans; },
 		});
+		assert.ok(question);
+		assert.equal(board.pendingDialogCount(), 0);
+		const q = board.escalateAssistantQuestion(w.id);
 		assert.ok(q);
+		assert.equal(board.getAssistantQuestion(w.id), undefined);
 		assert.equal(w.status, "waiting");
 		assert.equal(board.pendingDialogCount(), 1);
 

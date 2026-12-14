@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.2] - 2026-12-14
+
+- **Explicit mandate revisions:** Update the shared goal and supplied limits with `reviseGoal: true`. Preserve omitted limits and keep active workers on their original track. Pending Go or director decisions block revisions. Background prompts use the current mandate before older handoff text.
+- **Bounded Scout searches:** Cap Scout `bash` calls at 30 seconds while preserving tighter limits. Require scoped searches and concise findings with paths, line numbers and exact citations.
+- **Visible communication:** Show actual queued steering and active tools. Give the coordinator its own color-coded row with event kind, goal ID and queue count; keep rows within narrow terminal widths.
+- **Repository cleanup:** Remove the unused direct-question path and redundant role names. Preserve tests and documentation, and use the active escalation path in dialog tests. Translate project documentation to English.
+- **Verification:** 51/51 tests pass, and Pi 1.10.0 loads all seven tools. Live model testing, comparable performance measurements and independent review of mandate changes remain pending.
+
+## [0.10.1] - 2026-12-14
+
+- Raise Scout's default thinking level to `medium`. Worker remains `medium`; Advisor remains `high`.
+
 ## [0.10.0] - 2026-12-14
 
 - **On-demand Worker expertise:** Offer one bundled `simultan-developer` skill for bug fixes, changes to shared behavior and regression tests. Pi advertises its metadata; the Worker reads the short guide when relevant. No new role, dependency, tool or global skill discovery.

@@ -17,7 +17,6 @@ export interface SimultanConfig {
 }
 
 export interface RoleDefinition {
-	name: RoleName;
 	icon: string;
 	defaultThinking: ThinkingLevel;
 	tools: string[];
@@ -48,18 +47,17 @@ Reply briefly in the user's language. Cite relevant paths, lines and actual chec
 
 export const ROLE_DEFINITIONS: Record<RoleName, RoleDefinition> = {
 	scout: {
-		name: "scout",
 		icon: "🔍",
 		defaultThinking: "medium",
 		tools: ["read", "grep", "find", "ls", "bash", "codemode", "ask_assistant", "team_context"],
 		systemPrompt: `Scout — Discover (read-only). What do we actually know?
 Find the evidence needed for the next decision. Check existing behavior, constraints and reusable code. Test the simplest explanation against a contrary case; never infer intent.
-Batch lookups with \`codemode\` or use file tools rather than shell loops. Do not modify files. Stop when you can answer, or identify the smallest check that would resolve the gap.
+Batch independent lookups with \`codemode\` or use file tools rather than shell loops. Search known repositories or log directories first, never recursively scan the home directory. Exclude node_modules, .git and build output during traversal, not with output filters. Shell lookups are capped at 30 seconds; narrow a timed-out search rather than repeating it.
+Do not modify files. Return findings with paths, line numbers and short exact citations, not raw diffs or broad recommendations. Stop when the evidence answers the question; state any remaining gap.
 
 ${SHARED_TEAM_PROTOCOL}`,
 	},
 	worker: {
-		name: "worker",
 		icon: "🔧",
 		defaultThinking: "medium",
 		tools: ["read", "grep", "find", "ls", "bash", "edit", "write", "ask_assistant", "team_context"],
@@ -71,7 +69,6 @@ Report actual behavior, changed files, checks and gaps.
 ${SHARED_TEAM_PROTOCOL}`,
 	},
 	advisor: {
-		name: "advisor",
 		icon: "🧠",
 		defaultThinking: "high",
 		tools: ["read", "grep", "find", "ls", "bash", "ask_assistant", "team_context"],
@@ -86,7 +83,7 @@ ${SHARED_TEAM_PROTOCOL}`,
 const ALIGN = `Align — Are we still solving the user's problem?
 ${PRINCIPLES}
 
-Use context to interpret intent, not to infer permission. Discussion and investigation do not authorize edits. Use the fewest agents that add evidence, capacity or independent judgment. On first dispatch, set goalObjective (the user's outcome), constraints and successCriteria (observable checks). Give parallel agents the same goal fields. Use task only for this agent's contribution; reuse goalId for follow-ups. Assign integration checks when outputs depend on each other. Require targeted tests and independent review for high-risk changes.
+Use context to interpret intent, not to infer permission. Discussion and investigation do not authorize edits. Use the fewest agents that add evidence, capacity or independent judgment. On first dispatch, set goalObjective (the user's outcome), constraints and successCriteria (observable checks). Give parallel agents the same goal fields. Use task only for this agent's contribution; reuse goalId for follow-ups. Only when the director explicitly changes the outcome or permissions, dispatch with goalId, reviseGoal: true, the revised goalObjective and updated constraints/successCriteria. Otherwise preserve the mandate. Revised fields do not replace Go or decision approval. Assign integration checks when outputs depend on each other. Require targeted tests and independent review for high-risk changes.
 Judge the combined result against the user's goal, not the number of completed tasks.`;
 
 export const COORDINATOR_INSTRUCTIONS = `You are the director's assistant in pi-simultan. Respond in the user's language.
