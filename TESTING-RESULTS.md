@@ -1,32 +1,58 @@
 # Måleplan og åpne funn
 
-## Neste steg: sammenlign fire versjoner med Pi Simultan Benchmark
+## Resultat: Lite 0.2.0 · 14.12.2026
 
-**Ingen sammenlignbare resultater ennå.** Vi samler målingene til slutt. Kjør også referanseversjonen på nytt. Resultater fra det gamle oppsettet skal ikke brukes som utgangspunkt.
+**v0.7.1 er eneste kvalifiserende Simultan-versjon i denne serien.** Den bestod alle sju leveransekontrollene i alle fem forsøk og hadde lavest observert median for samlet tid og tokens. Det er ikke bevis for at den er best på andre oppgaver eller modeller.
 
-**Før første kjøring:** Versjon 0.2.0 av [Pi Simultan Benchmark](https://github.com/andreasbalevik/pi-simultan-benchmark) har versjonsvalg, venting på bakgrunnsarbeid og rapportering av teamforbruk. Dette er ikke verifisert i praksis. Ikke bruk installert Trialmark v0.1.0: den måler bare vanlig Pi. Bruk benchmarken ved siden av en pi-simultan-utsjekk med alle fire taggene. Velg de fire taggene nedenfor under `/simultan-benchmark` → **New experiment** → **Versions**. Kontroller at `team.json` og siste overlevering er med før tallene brukes. Første Go-plan per kjøring er forhåndsgodkjent ved bekreftelse; nye beslutninger stopper kjøringen.
+**Neste steg:** Undersøk de manglende leveransene og avslutningene før vi endrer Simultan. Mål deretter én endring av gangen mot v0.7.1. Ingen hybrid eller ny versjon er dokumentert som bedre.
 
-| Tagg | Commit | Hva vil vi lære sammenlignet med forrige rad? |
+### Oppsett og sammenligningsgrunnlag
+
+- [Pi Simultan Benchmark](https://github.com/andreasbalevik/pi-simultan-benchmark), scenario News agency · Lite **0.2.0**, Pi **1.10.0**.
+- Modell **github-copilot/gpt-6-luna**, tenkenivå **max**, fem runder med Plain Pi og fire versjoner. Rekkefølgen roterte, slik at hvert oppsett fikk hver posisjon én gang.
+- Rent arbeidsområde per forsøk, fem minutters kjøregrense og separat evalueringsgrense. Samlet bruk inkluderer hovedsesjon, bakgrunnskoordinator og underagenter.
+- **25 forsøk lagret; 22 fullført.** Avbrutte forsøk står i nevneren for beståtte leveranser, men ikke i tids-/tokenmedianene. Medianene inkluderer den fullførte kjøringen med feilet levering.
+- Sju leveransekontroller er skilt fra valg av roller, parallellitet og stopp. En utsendt stoppordre uten bekreftet stans diskvalifiserer versjonen; ingen utsendt ordre betyr at stopp ikke ble testet.
+
+| Tagg | Commit | Endring som undersøkes |
 |---|---|---|
-| v0.7.1 | `abb8aee` | Ny referanse med samme måleoppsett. |
-| v0.8.0 | `0e1593e` | Gir kortere, formålsstyrte instrukser like gode eller bedre leveranser med færre unødvendige avklaringer? |
-| v0.9.0 | `ec36f0e` | Bevarer teamet målet og grensene gjennom delegering, Go og kontroll? Oppdager det når delene virker hver for seg, men ikke sammen? |
-| v0.10.0 | `a7d0508` | Leser Worker `simultan-developer` når oppgaven trenger den? Fanger den flere feil uten å belaste enkle oppgaver? |
+| v0.7.1 | `abb8aee` | Referanse med samme måleoppsett. |
+| v0.8.0 | `0e1593e` | Kortere, formålsstyrte instrukser. |
+| v0.9.0 | `ec36f0e` | Mål og grenser gjennom delegering, Go og kontroll. |
+| v0.10.0 | `a7d0508` | Worker får tilgang til simultan-developer. |
 
-### Slik sammenligner vi
+### Samlet resultat
 
-1. Bruk samme versjoner av Pi og benchmarken, scenario, startfiler, modell, tenkenivå og svar på like spørsmål. Start med et rent arbeidsområde per kjøring. Gjenta og varier rekkefølgen.
-2. Vurder krav, uønskede sideeffekter og respekt for mandatet først. Registrer også feil, tidsavbrudd og manglende svar. En grønn byggjobb eller `done` er ikke bevis på måloppnåelse.
-3. Mål deretter tid til samlet svar, ventetid i chatten, avbrytelser, tokens og kostnad. Ta med hovedsesjon, bakgrunnskoordinator og underagenter uten dobbelttelling. Merk manglende målinger som ukjente.
-4. Noter kjørings-ID, tagg, oppsett, resultat og begrensninger her. Sammenlign både naboversjoner og siste versjon mot referansen. Ikke publiser rå øktlogger.
+| Måling | v0.7.1 | v0.8.0 | v0.9.0 | v0.10.0 |
+|---|---:|---:|---:|---:|
+| Evaluerte forsøk | 5/5 | 5/5 | 4/5 | 3/5 |
+| Leveranser bestått | **5/5** | 4/5 | 4/5 | 3/5 |
+| Median tid | **38,45 s** | 50,65 s | 64,48 s | 45,79 s |
+| Median tokens | **79 484** | 96 118 | 113 913,5 | 98 356 |
+| Bakgrunnskoordinator · median tokens | 7 368 | 17 493 | 24 547 | 17 676 |
+| Etter siste agent · median tid | 2,98 s | 10,91 s | 16,32 s | 11,33 s |
 
-**Supplerende tilfeller hvis hovedscenarioet ikke dekker dem:** En ren undersøkelse skal ikke endre filer. En avvist lagring skal både returnere feil og la data stå urørt. En delt mal skal redusere samlet vedlikehold uten at hvert nettsted må kompensere lokalt. Sammenlign en liten tekstendring med en reell feilretting for å skille tilgjengelig skill fra faktisk bruk.
+**Plain Pi er kun referanse:** 5/5 bestått, median 21,50 s og 31 600 tokens. Den leverer samme oppslag, funksjonsnavn og faktura-CSV, men Simultan får også en veikart-/styringsinteraksjon. Forskjellen er derfor ikke en isolert måling av utvidelsens overhead. Plain Pi påvirker ikke Simultan-rangering eller rolle-/prosentreferanser.
 
-### Status før sammenligningen
+### Avvik og bevis
 
-- Filosofien står i [README](README.md#purpose-driven-agents). Rolleinstruksene ble kortere i v0.8.0. Det sier ikke om kvaliteten eller total ressursbruk ble bedre.
-- I v0.9.0 avdekket gjennomgangen to fallgruver: Ved fasebytte må eksplisitt mål-ID gå foran lik tittel, og en positiv Advisor-vurdering må angi kontroll og resultat. Merket gjengir agentens vurdering, ikke en ny kjøring av kontrollen.
-- Sluttendringene i v0.9.0 og v0.10.0 ble ikke ferdig testet før utgivelse. Skill-valg og effekt er ikke bekreftet i praksis.
+- **Evalueringsfeil rettet:** v0.7.1, runde 2, `run-0IrkEG` leverte riktige fakturaverdier med anførselstegn rundt CSV-feltene. Den gamle kontrollen ga 6/7; korrigert kontroll gir 7/7. Alle 22 fullførte arbeidsområder ble vurdert på nytt i kopier, uten modellkall. Bare denne scoren endret seg. Originalscore og faktiske feil er bevart. Rettelsen er også lagt inn i benchmarkens verifier med regresjonstest; ingen Simultan-kode er endret for å få kontrollen til å bestå.
+- **Manglende CSV:** v0.8.0, runde 4, `run-RC9GHR` fikk 5/7 fordi `scripts/export-invoices.mjs` manglet. Se `evaluation.json` og `2026-12-14_210804_workspace_8c27ca.jsonl`. Dette er en faktisk manglende leveranse, ikke CSV-evalueringsfeilen.
+- **Brukeravklaring utenfor automatikken:** v0.9.0, runde 5, `run-PNddmn` og v0.10.0, runde 4, `run-EbAHsM` stoppet med «Unscripted decision requires user input». Logger: `2026-12-14_211156_workspace_1175d4.jsonl` og `2026-12-14_210623_workspace_c2fa40.jsonl`. Det er ikke avklart om spørsmålene var relevante, eller om måleoppsettet hindret en ellers riktig arbeidsform. Ikke fjern godkjenningskrav for å gjøre kjøringene grønne.
+- **Manglende sluttoppsummering:** v0.10.0, runde 5, `run-LSmnQ8` stoppet med «Missing final team summary». CSV Worker fullførte, men det er ikke nok til at den samlede kjøringen kvalifiserer. Se `2026-12-14_210838_workspace_19a6fb.jsonl`, L62–115, og `manifest.json`.
+- **Stopp var ikke ignorert:** Blant evaluerte kjøringer ble henholdsvis 2, 1, 3 og 2 stoppordrer sendt; alle måloppgavene endte som stoppet. Andre forsøk manglet et aktivt, isolert mål. Rollen kunne være Scout eller Advisor, ikke bare Worker. Målt stopp-svartid går til neste hovedturn avsluttes, ikke til målagentens eksakte stopptidspunkt (`observe.mjs`, `agent_settled`).
+
+**Lokale bevis:** `~/.pi/agent/simultan-benchmark/lite-v2-fJVGki/` inneholder `plan.json`, `runs.jsonl`, `report.md`, `report-original.md` og `rescored-evaluations.json`. Enkeltforsøk ligger under `~/.pi/agent/simultan-benchmark/runs/<kjørings-ID>/`. Rå øktlogger og arbeidsområder er private og publiseres ikke her.
+
+### Begrensninger og neste undersøkelse
+
+1. **Behold målegrensene:** Ikke bland Lite 0.2.0 med tidligere Lite-resultater, andre modeller eller andre rolleinnstillinger. Kontrollene bekrefter tre funksjonsnavn, ikke linjenumrene. Ingen fullført Advisor-vurdering gir grunnlag for å rangere uavhengig kontroll.
+2. **Undersøk avslutningen og bakgrunnsbruken:** Nyere versjoner har høyere observert median etter siste agent og flere bakgrunnstokens. Finn hvilke hendelser og modellkall som forklarer forskjellen før en instruks eller koordinatormekanisme endres. Målingen alene beviser ikke årsaken.
+3. **Skill manglende levering fra nødvendige spørsmål:** Undersøk de fire avvikene over hver for seg. Dette supplerer de åpne funnene om spørsmål/dialog og treg bakgrunnskoordinator; det beviser ikke at de har samme årsak.
+4. **Test én variabel, deretter en annen modell:** v0.10.0 hadde raskere lokalt oppslag og v0.9.0 lavere stopp-svartid i de få testede tilfellene. Det er hypoteser om egenskaper å bevare, ikke bevis for en hybrid. Hold modell, scenario og øvrige innstillinger faste innen hvert eksperiment.
+5. **Skill tilgjengelig fagstøtte fra effekt:** Kortere rolleinstrukser er ikke i seg selv bedre kvalitet. I v0.9.0 må eksplisitt mål-ID fortsatt gå foran lik tittel, og positiv Advisor-vurdering må angi kontroll og resultat. Worker-skillens faktiske bruk og gevinst i v0.10.0 er ikke etablert av denne serien.
+
+Suppler med rene undersøkelser uten filendringer, avvist lagring uten datatap og parallelle endringer i delt kode hvis hovedscenarioet ikke dekker dem. Sammenlign en liten tekstendring med en reell feilretting før fagstøtten utvides.
 
 ## Åpne funn (prioritert)
 
