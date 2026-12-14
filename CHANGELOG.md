@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0] - 2026-12-14
+
+- **Background coordinator keeps main chat free:** Route worker handoffs, worker questions, director decision follow-ups, Go plan adjustments, and escalated check-ins to a dedicated in-memory background coordinator session (`src/background-coordinator.ts`) instead of triggering turns on the main chat session.
+- **Non-blocking deliveries & context sync:** Render completed goal summaries as durable `summary` cards in chat and attach them to the main session with `triggerTurn: false, deliverAs: "nextTurn"`, so main chat stays informed without locking your input.
+- **Automatic dialog safety net & clean shutdown:** Unanswered worker questions are still escalated to the dialog queue automatically if the background coordinator finishes or fails without calling `reply_question`, and `/simultan off` / `session_shutdown` stop and dispose the background coordinator cleanly.
+
 ## [0.6.0] - 2026-12-14
 
 - **Reliable worker stop & terminal status:** Register abort handling immediately on worker startup (including pre-prompt setup and pending `ask_assistant` calls), confirm actual stop status in `/stop`, `stop_worker`, and `session_shutdown`, suppress unnecessary coordinator handoffs on pure user stops, and validate the final observed assistant message (`stopReason`, error, truncation, empty text) so failed runs are never reported as `done`.

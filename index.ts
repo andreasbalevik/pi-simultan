@@ -2,6 +2,7 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 	getAgentDir,
+	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
 	Box,
@@ -9,6 +10,7 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { BackgroundCoordinator } from "./src/background-coordinator.ts";
 import {
 	buildCoordinatorTools,
 	COORDINATOR_INSTRUCTIONS,
@@ -43,6 +45,7 @@ import {
 	workerStatusLabel,
 } from "./src/team-board.ts";
 import {
+	createBackgroundCoordinatorSession,
 	evaluateWorkerCheckIn,
 	spawnWorker,
 	type WorkerQuestionRequest,
@@ -56,7 +59,7 @@ const MODE_ENTRY_TYPE = "simultan-mode";
 const SIMULTAN_TOOL_SET = new Set<string>(SIMULTAN_TOOLS);
 
 interface CardEntryData {
-	kind: "spawn" | "steer" | "decision" | "error" | "stopped";
+	kind: "spawn" | "steer" | "decision" | "summary" | "error" | "stopped";
 	goalId: number;
 	workerId?: number;
 	role?: RoleName;
@@ -75,6 +78,60 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	let lastStatus: string | undefined | null = null;
 	let dialogOpen = false;
 	let tickTimer: ReturnType<typeof setInterval> | null = null;
+	let orchestrationTools: ToolDefinition<any, any, any>[] = [];
+
+	function rememberUiCtx(ctx?: ExtensionContext | null): ExtensionContext | null {
+		if (ctx && (ctx.hasUI || !lastCtx)) {
+			lastCtx = ctx;
+		}
+		return lastCtx ?? ctx ?? null;
+	}
+
+	const bgCoordinator = new BackgroundCoordinator({
+		pi,
+		board,
+		createSession: async () => {
+			if (!lastCtx) return null;
+			return createBackgroundCoordinatorSession({ ctx: lastCtx, tools: orchestrationTools });
+		},
+		onSummary: (event, summary) => {
+			const goal = board.getGoal(event.goalId);
+			const title = goal?.title ?? event.title ?? "Background update";
+			appendCard({
+				kind: "summary",
+				goalId: event.goalId,
+				title,
+				body: summary,
+			});
+			pi.sendMessage(
+				{
+					customType: "simultan-bg-summary",
+					content: `[Simultan summary] Goal ${event.goalId} ("${title}")\n\n${summary}`,
+					display: false,
+				},
+				{ triggerTurn: false, deliverAs: "nextTurn" },
+			);
+		},
+		onError: (event, message) => {
+			lastCtx?.ui?.notify(`Coordinator error (Goal ${event.goalId}): ${truncate(message, 120)}`, "error");
+			appendCard({
+				kind: "error",
+				goalId: event.goalId,
+				title: event.title ?? "Background coordinator",
+				body: message,
+			});
+		},
+		onStateChange: () => {
+			syncWidget();
+			syncStatus();
+		},
+		onSettled: () => {
+			if (enabled && lastCtx?.isIdle() && board.peekAutoDialog()) {
+				void maybeOpenDialog(lastCtx, false);
+			}
+		},
+		onLog: (type, data) => logger.log(type, data),
+	});
 
 	function applyToolLoadout(isEnabled: boolean) {
 		const current = pi.getActiveTools();
@@ -94,8 +151,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 	}
 
 	function syncStatus(ctx?: ExtensionContext | null) {
-		if (ctx) lastCtx = ctx;
-		const c = ctx ?? lastCtx;
+		const c = rememberUiCtx(ctx);
 		if (!c?.ui?.setStatus) return;
 
 		let theme: ExtensionContext["ui"]["theme"];
@@ -108,13 +164,16 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 		const activeCount = board.activeWorkers().length;
 		const waitingCount = board.pendingDialogCount();
-		const indicator = activeCount > 0 || waitingCount > 0 ? theme.fg("accent", "●") : theme.fg("dim", "○");
+		const coordBusy = bgCoordinator.isBusy();
+		const indicator = activeCount > 0 || waitingCount > 0 || coordBusy ? theme.fg("accent", "●") : theme.fg("dim", "○");
 		const base = `${indicator} ⚡ ${theme.fg("muted", "simultan: ")}${theme.fg("text", "ON")}`;
 		const extra = waitingCount > 0
 			? ` ${theme.fg("warning", `[⏳ ${waitingCount} waiting · Ctrl+Q]`)}`
 			: activeCount > 0
 				? ` ${theme.fg("accent", `[${activeCount} active]`)}`
-				: "";
+				: coordBusy
+					? ` ${theme.fg("accent", "[coordinator]")}`
+					: "";
 
 		const status = enabled ? base + extra : undefined;
 		if (status === lastStatus) return;
@@ -124,15 +183,15 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 	/** Ephemeral bar above input: appears while workers run or dialogs wait, disappears cleanly when done. */
 	function syncWidget(ctx?: ExtensionContext | null) {
-		if (ctx) lastCtx = ctx;
-		const c = ctx ?? lastCtx;
+		const c = rememberUiCtx(ctx);
 		if (!c?.hasUI || !c.ui.setWidget) return;
 
 		const visible = board.visibleBarWorkers();
 		const active = board.activeWorkers();
 		const waitingCount = board.pendingDialogCount();
+		const coordBusy = bgCoordinator.isBusy();
 
-		if (visible.length === 0 && waitingCount === 0) {
+		if (visible.length === 0 && waitingCount === 0 && !coordBusy) {
 			c.ui.setWidget(WIDGET_KEY, undefined);
 			return;
 		}
@@ -145,10 +204,14 @@ export default function simultanExtension(pi: ExtensionAPI) {
 					const safeW = Math.max(44, width);
 
 					const activeLabel = active.length > 0 ? `${active.length} active` : "";
+					const queued = bgCoordinator.pendingCount();
+					const coordBadge = coordBusy
+						? theme.fg("muted", queued > 0 ? `coordinator (+${queued})` : "coordinator")
+						: "";
 					const qBadge = waitingCount > 0
 						? theme.fg("warning", `⏳ ${waitingCount} waiting (Ctrl+Q)`)
 						: "";
-					const headerParts = [theme.fg("dim", "── simultan"), activeLabel ? theme.fg("accent", activeLabel) : "", qBadge]
+					const headerParts = [theme.fg("dim", "── simultan"), activeLabel ? theme.fg("accent", activeLabel) : "", coordBadge, qBadge]
 						.filter(Boolean)
 						.join(" · ");
 					lines.push(truncateToWidth(headerParts, safeW));
@@ -210,14 +273,13 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const escalateToCoordinator = (evaluatorNote?: string) => {
 			if (!enabled || worker.status !== "running") return;
 			logger.log("checkin_escalated", { workerId: worker.id, goalId: worker.goalId, reason, evaluatorNote });
-			pi.sendMessage(
-				{
-					customType: "simultan-checkin",
-					content: formatWorkerCheckIn(worker, goal, reason, evaluatorNote),
-					display: false,
-				},
-				{ triggerTurn: true, deliverAs: "followUp" },
-			);
+			bgCoordinator.enqueue({
+				kind: "checkin",
+				goalId: worker.goalId,
+				workerId: worker.id,
+				title: worker.title,
+				prompt: formatWorkerCheckIn(worker, goal, reason, evaluatorNote),
+			});
 		};
 
 		logger.log("checkin_triggered", { workerId: worker.id, goalId: worker.goalId, reason });
@@ -282,14 +344,13 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const item = board.enqueueAssistantQuestion(req);
 		if (!item) return;
 		const goal = board.getGoal(item.goalId);
-		pi.sendMessage(
-			{
-				customType: "simultan-question",
-				content: formatAssistantQuestion(item, goal),
-				display: false,
-			},
-			{ triggerTurn: true, deliverAs: "followUp" },
-		);
+		bgCoordinator.enqueue({
+			kind: "question",
+			goalId: item.goalId,
+			workerId: item.workerId,
+			title: item.workerTitle,
+			prompt: formatAssistantQuestion(item, goal),
+		});
 	}
 
 	function ensureTickTimer() {
@@ -539,14 +600,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		}
 
 		if (enabled) {
-			pi.sendMessage(
-				{
-					customType: "simultan-handoff",
-					content: handoffText,
-					display: false,
-				},
-				{ triggerTurn: true, deliverAs: "followUp" },
-			);
+			bgCoordinator.enqueue({
+				kind: "handoff",
+				goalId: goal.id,
+				title: goal.title,
+				prompt: handoffText,
+			});
 		} else {
 			ctx.ui.notify(`Goal ${goal.id} (${goal.title}) finished.`, "info");
 		}
@@ -598,15 +657,13 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				planSummary ? `Previous proposed steps:\n${planSummary}` : "",
 				"Revise the plan and call request_go again before starting code edits.",
 			].filter(Boolean).join("\n\n");
-			pi.sendMessage(
-				{
-					customType: "simultan-go-adjust",
-					content: msg,
-					display: false,
-				},
-				{ triggerTurn: true, deliverAs: "followUp" },
-			);
-			ctx.ui.notify(`Plan adjustment sent to coordinator for Goal ${goal.id}.`, "info");
+			bgCoordinator.enqueue({
+				kind: "go-adjust",
+				goalId: goal.id,
+				title: goal.title,
+				prompt: msg,
+			});
+			ctx.ui.notify(`Plan adjustment sent to background coordinator for Goal ${goal.id}.`, "info");
 			return;
 		}
 
@@ -644,9 +701,10 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		}
 	}
 
-	// Register the 6 lightweight coordinator tools (inactive when simultan is OFF)
-	pi.registerTool({
-		name: "dispatch_worker",
+	// Register the 7 lightweight coordinator tools (shared with the background coordinator; inactive in chat when simultan is OFF)
+	orchestrationTools = [
+		{
+			name: "dispatch_worker",
 		label: "Dispatch Worker",
 		description:
 			"Launch a non-blocking background subagent (scout, worker, or advisor) immediately and return control to chat.",
@@ -675,7 +733,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			lastCtx = ctx;
+			const uiCtx = rememberUiCtx(ctx) ?? ctx;
 			const role = params.role as RoleName;
 			const phase: GoalPhase = params.phase === "explore"
 				? "explore"
@@ -696,7 +754,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				}
 			}
 
-			const { goalId, worker } = launchWorker(ctx, {
+			const { goalId, worker } = launchWorker(uiCtx, {
 				goalId: params.goalId,
 				goalTitle: params.goalTitle ?? params.title,
 				goalObjective: params.task,
@@ -736,9 +794,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const label = d?.workerId ? `Started #${d.workerId} (Goal ${d.goalId}) in background` : "Started in background";
 			return new Text(theme.fg("dim", label), 0, 0);
 		},
-	});
-
-	pi.registerTool({
+		},
+		{
 		name: "request_go",
 		label: "Request Go",
 		description:
@@ -760,7 +817,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			lastCtx = ctx;
+			const uiCtx = rememberUiCtx(ctx) ?? ctx;
 			const goal = board.getGoal(params.goalId);
 			if (!goal) {
 				return { content: [{ type: "text", text: `Goal ${params.goalId} not found.` }], details: {} };
@@ -780,7 +837,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 				findings: params.findings,
 				pushback: params.pushback,
 				proposedSteps: steps,
-				resolve: (choice) => handleGoDecision(ctx, goal.id, params.findings, steps, choice),
+				resolve: (choice) => handleGoDecision(uiCtx, goal.id, params.findings, steps, choice),
 			});
 
 			// Dialog opens cleanly on agent_settled so it does not collide with streaming chat text.
@@ -811,9 +868,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const msg = d?.goalId ? "Ready in dialog (Ctrl+Q if typing)" : "Goal not found";
 			return new Text(theme.fg("dim", msg), 0, 0);
 		},
-	});
-
-	pi.registerTool({
+		},
+		{
 		name: "steer_worker",
 		label: "Steer Worker",
 		description:
@@ -824,7 +880,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			message: Type.String({ description: "Clear instruction or context to inject into the running worker" }),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			lastCtx = ctx;
+			rememberUiCtx(ctx);
 			const target = board.getWorker(params.workerId);
 			if (!target || !target.steer) {
 				return {
@@ -851,9 +907,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const message = result.content[0];
 			return new Text(theme.fg("dim", message?.type === "text" ? message.text : ""), 0, 0);
 		},
-	});
-
-	pi.registerTool({
+		},
+		{
 		name: "stop_worker",
 		label: "Stop Worker",
 		description: "Abort a currently running background worker.",
@@ -883,9 +938,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const message = result.content[0];
 			return new Text(theme.fg(context.isError ? "error" : "dim", message?.type === "text" ? message.text : ""), 0, 0);
 		},
-	});
-
-	pi.registerTool({
+		},
+		{
 		name: "request_decision",
 		label: "Request Decision",
 		description:
@@ -909,7 +963,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			goalId: Type.Optional(Type.Number({ description: "Optional related Goal ID" })),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			lastCtx = ctx;
+			rememberUiCtx(ctx);
 			const goalId = params.goalId ?? 0;
 			board.enqueueDecisionDialog({
 				goalId,
@@ -923,14 +977,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 						`[Simultan decision] ${params.title}${goalId > 0 ? ` (Goal ${goalId})` : ""}`,
 						`Director chose: ${answer}`,
 					].join("\n");
-					pi.sendMessage(
-						{
-							customType: "simultan-decision",
-							content: msg,
-							display: false,
-						},
-						{ triggerTurn: true, deliverAs: "followUp" },
-					);
+					bgCoordinator.enqueue({
+						kind: "decision",
+						goalId,
+						title: params.title,
+						prompt: msg,
+					});
 				},
 			});
 
@@ -951,9 +1003,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const d = result.details as { title?: string } | undefined;
 			return new Text(theme.fg("border", `◆ ${d?.title ?? "Decision needed"} · Ctrl+Q`), 0, 0);
 		},
-	});
-
-	pi.registerTool({
+		},
+		{
 		name: "reply_question",
 		label: "Reply Question",
 		description:
@@ -990,7 +1041,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			lastCtx = ctx;
+			rememberUiCtx(ctx);
 			const pending = board.getAssistantQuestion(params.workerId);
 			if (!pending) {
 				return {
@@ -1068,9 +1119,8 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const first = result.content[0];
 			return new Text(theme.fg("error", first?.type === "text" ? first.text : "Reply was not sent."), 0, 0);
 		},
-	});
-
-	pi.registerTool({
+		},
+		{
 		name: "team_status",
 		label: "Team Status",
 		description: "Get the current snapshot of all active goals, workers, touched files, and director decisions.",
@@ -1095,7 +1145,12 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			const txt = first && "text" in first ? first.text : "";
 			return new Text(theme.fg("muted", txt), 0, 0);
 		},
-	});
+		},
+	];
+
+	for (const tool of orchestrationTools) {
+		pi.registerTool(tool);
+	}
 
 	// Render compact cards in chat for spawns, steers, decisions, and errors
 	pi.registerEntryRenderer<CardEntryData>(CARD_ENTRY_TYPE, (entry, { expanded }, theme) => {
@@ -1106,12 +1161,15 @@ export default function simultanExtension(pi: ExtensionAPI) {
 		const box = new Box(1, 0, (text) => theme.bg("customMessageBg", text));
 
 		let header: string;
-		if (data.kind === "steer") {
+		if (data.kind === "summary") {
+			const goalPrefix = data.goalId > 0 ? `Goal ${data.goalId}: ` : "";
+			header = `${theme.fg("success", "✓")} ${theme.fg("text", `${goalPrefix}${data.title}`)}`;
+		} else if (data.kind === "steer") {
 			header = `${theme.fg("accent", `↪ #${data.workerId}`)} ${theme.fg("muted", `message to ${icon}"${data.title}"`)}`;
 		} else if (data.kind === "decision") {
 			header = `${theme.fg("warning", "⚖")} ${theme.fg("muted", data.title)}`;
 		} else if (data.kind === "error") {
-			header = `${theme.fg("error", `✗ #${data.workerId}`)} ${theme.fg("dim", icon)}${theme.fg("error", data.title)}`;
+			header = `${theme.fg("error", `✗ #${data.workerId ?? "coord"}`)} ${theme.fg("dim", icon)}${theme.fg("error", data.title)}`;
 		} else if (data.kind === "stopped") {
 			header = `${theme.fg("dim", `■ #${data.workerId}`)} ${theme.fg("dim", `${icon}${data.title} (stopped)`)}`;
 		} else {
@@ -1120,12 +1178,13 @@ export default function simultanExtension(pi: ExtensionAPI) {
 
 		box.addChild(new Text(header, 0, 0));
 
-		if (data.kind === "steer" || data.kind === "decision" || data.kind === "error" || expanded) {
-			const maxLen = data.kind === "steer" && !expanded ? 160 : 900;
+		if (data.kind === "summary" || data.kind === "steer" || data.kind === "decision" || data.kind === "error" || expanded) {
+			const maxLen = data.kind === "summary" ? 2400 : data.kind === "steer" && !expanded ? 160 : 900;
 			const preview = !expanded && data.body.length > maxLen
 				? `${data.body.slice(0, maxLen)}…\n(Ctrl+O to expand)`
 				: data.body;
-			box.addChild(new Text(theme.fg("muted", preview), 0, 0));
+			const bodyColor = data.kind === "summary" ? "text" : "muted";
+			box.addChild(new Text(theme.fg(bodyColor, preview), 0, 0));
 		}
 
 		return box;
@@ -1257,6 +1316,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			clearInterval(tickTimer);
 			tickTimer = null;
 		}
+		await bgCoordinator.stop();
 		const failed = await stopWorkers(board.activeWorkers());
 		if (failed.length) logger.log("stop_failed", { workerIds: failed.map(w => w.id) });
 	});
@@ -1345,6 +1405,7 @@ export default function simultanExtension(pi: ExtensionAPI) {
 			enabled = cmd === "on" ? true : cmd === "off" ? false : !enabled;
 			logger.log("mode_changed", { enabled });
 			if (!enabled) {
+				await bgCoordinator.stop();
 				const clearedDialogs = board.clearPendingDialogs();
 				const active = board.activeWorkers();
 				const failed = active.length > 0 ? await stopWorkers(active) : [];

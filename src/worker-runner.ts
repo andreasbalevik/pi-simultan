@@ -13,11 +13,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
+	BACKGROUND_COORDINATOR_INSTRUCTIONS,
 	parseModelSpec,
 	ROLE_DEFINITIONS,
 	type RoleName,
 	type SimultanConfig,
 } from "./config.ts";
+import type { CoordinatorSession } from "./background-coordinator.ts";
 import { runWorkerSession } from "./worker-lifecycle.ts";
 import type { LogFn } from "./logger.ts";
 import {
@@ -59,11 +61,53 @@ export interface SpawnWorkerOptions {
 
 let sharedModelRuntimePromise: Promise<ModelRuntime> | null = null;
 
-function getSharedModelRuntime(): Promise<ModelRuntime> {
+export function getSharedModelRuntime(): Promise<ModelRuntime> {
 	if (!sharedModelRuntimePromise) {
 		sharedModelRuntimePromise = ModelRuntime.create();
 	}
 	return sharedModelRuntimePromise;
+}
+
+export async function createBackgroundCoordinatorSession(opts: {
+	ctx: ExtensionContext;
+	tools: ToolDefinition<any, any, any>[];
+}): Promise<CoordinatorSession> {
+	const { ctx, tools } = opts;
+	const modelRuntime = await getSharedModelRuntime();
+	const model = ctx.model
+		? (modelRuntime.getModel(ctx.model.provider, ctx.model.id) ?? ctx.model)
+		: undefined;
+	const agentDir = getAgentDir();
+
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: ctx.cwd,
+		agentDir,
+		noExtensions: true,
+		noSkills: true,
+		noPromptTemplates: true,
+		noThemes: true,
+		systemPromptOverride: () => BACKGROUND_COORDINATOR_INSTRUCTIONS,
+	});
+	await resourceLoader.reload();
+
+	const customTools = tools.map((tool) => ({
+		...tool,
+		defaultActive: true,
+	}));
+
+	const { session } = await createAgentSession({
+		cwd: ctx.cwd,
+		agentDir,
+		modelRuntime,
+		model,
+		thinkingLevel: "low",
+		tools: ["read", "grep", "find", "ls"],
+		customTools,
+		resourceLoader,
+		sessionManager: SessionManager.inMemory(ctx.cwd),
+	});
+
+	return session;
 }
 
 export async function resolveConfiguredModel(
