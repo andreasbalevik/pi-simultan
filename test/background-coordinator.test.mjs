@@ -142,9 +142,12 @@ describe("BackgroundCoordinator", () => {
 		assert.equal(coord.currentEvent(), null);
 	});
 
-	it("suppresses summary cards when the coordinator queues a Go dialog or replies SILENT", async () => {
+	it("suppresses a Go-dialog card but never lets a silent handoff swallow the delivery", async () => {
 		const board = new TeamBoard();
 		const g1 = board.ensureGoal({ title: "SEO", objective: "Undersøk meta", phase: "explore", needsGoalCheck: false });
+		const worker = board.addWorker({ goalId: g1.id, role: "scout", title: "Mål sidene", task: "Undersøk" });
+		worker.status = "done";
+		worker.summary = "Fant 3 sider.";
 		const summaries = [];
 		let settledCount = 0;
 
@@ -171,7 +174,10 @@ describe("BackgroundCoordinator", () => {
 
 		await waitUntil(() => settledCount === 2 && !coord.isBusy());
 
-		assert.equal(summaries.length, 0);
+		assert.equal(summaries.length, 1);
+		assert.equal(summaries[0].event.kind, "handoff");
+		assert.match(summaries[0].text, /finished/);
+		assert.match(summaries[0].text, /Fant 3 sider\./);
 	});
 
 	it("escalates unanswered worker questions automatically if the coordinator finishes or fails without replying", async () => {

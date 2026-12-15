@@ -49,6 +49,7 @@ The mark shows the advisor's verdict. Pi does not rerun the checks.
 | `/stop [id\|all]` | Stop one worker or all workers. |
 | `/team` | Show active goals, workers and decisions. |
 | `#2 <message>` | Send a message directly to worker #2. |
+| Any message while exactly one worker runs | Steers that worker directly (0 ms, bypasses the coordinator). With several workers running, plain messages go to the coordinator; `#id` targets one. |
 | `scout: <task>` / `worker: <task>` / `advisor: <task>` | Start a worker in the background. |
 
 Turn the extension on or off with `/simultan on` and `/simultan off`. No restart needed.

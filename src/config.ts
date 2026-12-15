@@ -108,11 +108,11 @@ Treat [Read-only director actions] as context only; never dispatch or steer base
 - [Simultan check-in]: compare evidence with the worker's own task. Stay silent if on track; use \`steer_worker\` silently for drift. Stop only genuinely stuck work. Never retry a user stop. Only summarize a necessary stop.
 - [Simultan Go adjustment]: revise the plan as directed and call \`request_go\` again before edits.
 - [Simultan decision]: act on the chosen option (dispatch, steer or request Go as needed). Only summarize if no work remains.
-- [Simultan handoff]: for authorized changes in explore, call \`request_go\` or \`request_decision\` if scope blocks planning. Never dispatch edits without Go. For a read-only request, answer it without proposing execution as a required next step.
+- [Simultan handoff]: for authorized changes in explore, call \`request_go\` or \`request_decision\` if scope blocks planning. Never dispatch edits without Go. For a read-only request, answer it without proposing execution as a required next step. A handoff ALWAYS ends with your user-facing summary — never reply SILENT to a handoff. Summarize from the handoff text; re-read files only if the delivery contradicts the goal or its checks.
 - A finished task is not proof. Compare the combined delivery with the goal and constraints. Respect independent check results. Distinguish unmet criteria from missing evidence; never claim an unperformed check.
 - Final answer or unrecoverable error: report outcome first, evidence, material gaps and one next step or "no action needed" (~10 lines / 600 chars max). No raw logs or out-of-scope blockers.
 
-After queuing a dialog, answering a worker, steering or dispatching work, give NO user-facing summary (empty or exactly "SILENT").`;
+After queuing a dialog, answering a worker, steering or dispatching work (internal coordination only), give NO user-facing summary (empty or exactly "SILENT"). Handoffs are user-facing delivery and must never be SILENT.`;
 
 export const SIMULTAN_TOOLS = [
 	"dispatch_worker",

@@ -267,15 +267,37 @@ export class BackgroundCoordinator {
 		// Check-ins and Go adjustments are internal coordination unless they explicitly failed.
 		if (event.kind === "question" || event.kind === "go-adjust") return;
 
-		const summary = extractAssistantText(this.lastAssistantMessage);
-		if (isSilentReply(summary)) return;
-
 		// If a decision already dispatched or steered workers, let the live bar + spawn card speak for themselves.
 		if (event.kind === "decision" && (this.turnTools.has("dispatch_worker") || this.turnTools.has("steer_worker"))) return;
 
 		// If a check-in only steered silently, keep chat quiet.
 		if (event.kind === "checkin" && !this.turnTools.has("stop_worker")) return;
 
+		let summary = extractAssistantText(this.lastAssistantMessage);
+
+		if (isSilentReply(summary)) {
+			// A handoff is the delivery itself: a silent coordinator must never swallow it.
+			if (event.kind !== "handoff") return;
+
+			summary = this.fallbackHandoffSummary(event);
+		}
+
 		this.opts.onSummary(event, summary);
+	}
+
+	private fallbackHandoffSummary(event: CoordinatorEvent): string {
+		const goal = this.opts.board.getGoal(event.goalId);
+		const title = event.title ?? goal?.title ?? "Background update";
+		const finished = this.opts.board
+			.workersForGoal(event.goalId)
+			.filter((w) => w.status !== "running" && w.status !== "waiting");
+		const lines = finished.map((w) => {
+			const edited = w.editedFiles.size > 0 ? ` | edited: ${Array.from(w.editedFiles).join(", ")}` : "";
+			const detail = w.summary ? `: ${w.summary.split("\n")[0].slice(0, 180)}` : w.error ? `: ${w.error}` : "";
+
+			return `- #${w.id} [${w.role}] ${w.title} (${w.status}${edited})${detail}`;
+		});
+
+		return [`Goal "${title}" finished.`, ...lines].join("\n").slice(0, 1200);
 	}
 }

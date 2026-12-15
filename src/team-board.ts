@@ -897,6 +897,14 @@ export function parseQuickShortcut(rawText: string, board: TeamBoard): ShortcutC
 		}
 	}
 
+	// Direct steering: while exactly one worker is running, a plain message goes
+	// straight to it (0 ms) instead of waiting for a coordinator turn. Questions and
+	// ambiguous multi-worker messages still go to the main model.
+	if (!text.startsWith("/") && !text.startsWith("#") && !text.endsWith("?")) {
+		const running = board.listWorkers().filter((w) => w.status === "running");
+		if (running.length === 1) return { action: "steer", workerId: running[0].id, message: text };
+	}
+
 	return null;
 }
 

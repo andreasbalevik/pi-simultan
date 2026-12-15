@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0] - 2026-12-15
+
+- **Guaranteed handoff delivery:** A background coordinator that replies SILENT or empty to a handoff no longer swallows the delivery. The summary card is built deterministically from the finished worker records (status, edited files, first summary line).
+- **Direct steering:** While exactly one worker is running, a plain user message steers that worker immediately (0 ms) instead of waiting for a coordinator turn. Questions, commands and messages with several workers running still go to the main model; `#id` keeps targeting a specific worker.
+- **Faster handoff return:** The background coordinator summarizes from the handoff text and re-reads files only when the delivery contradicts the goal or its checks.
+- **Verification:** 51/51 tests pass. Lite benchmark (muse-ember-1.1:free, low): Local changes completed 2/2 runs at 10/10 checks; comparable speed ranking against v0.10.2 remains unproven at n=2.
+
 ## [0.10.2] - 2026-12-14
 
 - **Explicit mandate revisions:** Update the shared goal and supplied limits with `reviseGoal: true`. Preserve omitted limits and keep active workers on their original track. Pending Go or director decisions block revisions. Background prompts use the current mandate before older handoff text.

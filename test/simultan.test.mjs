@@ -360,6 +360,16 @@ describe("TeamBoard", () => {
 			title: "find refreshToken",
 			task: "find refreshToken",
 		});
+		assert.deepEqual(parseQuickShortcut("use singleFlight instead", board), {
+			action: "steer",
+			workerId: w.id,
+			message: "use singleFlight instead",
+		});
+		assert.equal(parseQuickShortcut("hva med singleFlight?", board), null);
+
+		const other = board.addWorker({ goalId: g.id, role: "scout", title: "Sjekk tester", task: "sjekk" });
+		assert.equal(parseQuickShortcut("use singleFlight instead", board), null);
+		board.finishWorker(other.id, "done", "Testene er grønne.");
 
 		board.recordFileTouch(w.id, "src/auth/refresh.ts", true);
 		board.finishWorker(w.id, "done", "Wrapped in singleFlight and verified 3 concurrent 401 calls.");
